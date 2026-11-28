@@ -88,3 +88,19 @@ O `Dockerfile` produz um único serviço Node com frontend estático, HTTP e
 WebSocket. Esta cópia não possui destino de produção confirmado. Antes de
 publicar, defina serviço, domínio, origem permitida, health check, rollback e
 tratamento de dados; valide push, deploy, health e E2E como evidências separadas.
+
+## Piloto de voz ElevenLabs (opt-in, não publicado)
+
+A identidade e as instruções da Auti. não são alteradas. O Gemini Live continua recebendo áudio e gerando a resposta; o piloto solicita a transcrição de saída, acumula os fragmentos até o fim do turno e envia somente esse texto de resposta ao ElevenLabs. O áudio nativo do Gemini é descartado nesse modo. A API externa devolve PCM 24 kHz por streaming para o player existente. Não é streaming incremental de texto: existe latência adicional de fim de turno e custo de geração nativa do Gemini. Não é equivalente ao Live nativo até validar pausas, sobreposição de turnos e interrupção no navegador.
+
+- Padrão e rollback: `AUTI_VOICE_PROVIDER=gemini`; nenhuma chamada ElevenLabs nesse modo.
+- Ativação em ambiente isolado, com controle de acesso: `AUTI_VOICE_PROVIDER=elevenlabs` e `AUTI_ELEVENLABS_PILOT_ACK=true` apenas após revisar tratamento de dados e termos da voz.
+- Configure `ELEVENLABS_API_KEY` no gerenciador de segredos do backend, restrita a TTS e com limite de créditos se disponível. OAuth do ChatGPT não fornece essa chave à aplicação. Não coloque em VITE_*, Git ou navegador.
+- Candidata inicial: Sofia — Natural & Expressiva (`ELEVENLABS_VOICE_ID=n2a9VtkZLl8j1FSXHsL7`); confirme disponibilidade, licença, custo adicional e adicione-a à biblioteca da conta se necessário. Modelo inicial `eleven_flash_v2_5` para custo/latência; não é uma aprovação auditiva da voz.
+- Limites conservadores: 600 caracteres por turno, 1.800 por sessão e 10.000 por processo (reservados antes da chamada e sem devolução). Não são um teto financeiro persistente: reinícios/réplicas reiniciam/multiplicam os limites. Não habilitar publicamente sem controles de abuso e orçamento independentes.
+- Cancelamento no encerramento, interrupção do Gemini e novo fragmento de transcrição de entrada; sem retry automático ou alternância de voz no meio da resposta. Falhas exibem erro genérico. O teste E2E precisa medir latência, integridade do texto, naturalidade e interrupções durante playback, inclusive depois do turnComplete. Ausência de transcrição pode resultar em silêncio.
+- O adaptador não persiste nem registra transcrições; o fornecedor recebe o texto de saída, que pode conter informações sensíveis. Retenção do fornecedor depende do contrato/plano; não afirmar zero retenção. Atualizar política pública e informar o usuário antes de liberar o modo externo.
+
+Validação: `pnpm lint && pnpm test && pnpm build`. Os testes do adaptador usam fetch simulado (zero chamadas reais). Depois, em staging restrito, fazer teste auditivo com conteúdo fictício em português brasileiro, confirmar quota/latência, cancelar no meio da fala e verificar rollback para Gemini. Não fazer merge/deploy de produção antes desse gate.
+
+Referências: https://elevenlabs.io/docs/api-reference/text-to-speech/stream e https://ai.google.dev/gemini-api/docs/live-guide .
