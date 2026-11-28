@@ -6,9 +6,11 @@ import {
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AiBudget, aiLimits, isOriginAllowed } from './ai-guard';
+import { LatentAdaptationEngine } from './server/adaptation/engine';
 
 const CLIENT_ERROR_MESSAGE = 'Falha temporária no atendimento.';
 const MAX_LOG_TEXT_LENGTH = 240;
+const MAX_INPUT_TRANSCRIPT_CHARS = 2000;
 
 function sanitizeLogText(value: unknown): string | undefined {
   if (value === null || value === undefined) return undefined;
@@ -93,6 +95,72 @@ export function installLiveServer(
     let setupAbortReject: ((err: Error) => void) | null = null;
     let messageWindow = Date.now();
     let messages = 0;
+    const latentEngine = new LatentAdaptationEngine();
+    let inputTranscriptBuffer = '';
+    const dispatchedTriggersInTurn = new Set<string>();
+    let latentEvalInFlight = false;
+    let latentEvalPending = false;
+
+    const runLatentEvaluation = async () => {
+      if (latentEvalInFlight) {
+        latentEvalPending = true;
+        return;
+      }
+      latentEvalInFlight = true;
+      try {
+        do {
+          latentEvalPending = false;
+          const snapshot = inputTranscriptBuffer;
+          if (!snapshot || isClosed || !session) continue;
+          const directives = await latentEngine.evaluateUtterance(snapshot);
+          for (const directive of directives) {
+            if (isClosed || !session) break;
+            if (dispatchedTriggersInTurn.has(directive.trigger)) continue;
+            dispatchedTriggersInTurn.add(directive.trigger);
+            console.info(
+              JSON.stringify({
+                event: 'live_latent_trigger',
+                source: directive.source,
+                trigger: directive.trigger,
+              })
+            );
+            if (typeof session.sendClientContent === 'function') {
+              try {
+                session.sendClientContent({
+                  turns: [
+                    {
+                      role: 'user',
+                      parts: [
+                        {
+                          text: `[ajuste silencioso de contexto — não leia em voz alta]: ${directive.instruction}`,
+                        },
+                      ],
+                    },
+                  ],
+                  turnComplete: directive.interrupt,
+                });
+              } catch {
+                console.error(
+                  JSON.stringify({
+                    event: 'live_latent_inject_error',
+                    trigger: directive.trigger,
+                  })
+                );
+              }
+            }
+          }
+        } while (latentEvalPending && !isClosed && session);
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            event: 'live_latent_eval_error',
+            ...describeError(err),
+          })
+        );
+      } finally {
+        latentEvalInFlight = false;
+      }
+    };
 
     const closeSessionOnce = (target: any) => {
       if (!target || sessionClosed) return;
@@ -179,6 +247,7 @@ export function installLiveServer(
               model,
               config: {
                 responseModalities: [Modality.AUDIO],
+                inputAudioTranscription: {},
                 speechConfig: {
                   voiceConfig: {
                     prebuiltVoiceConfig: { voiceName: selectedVoice },
@@ -188,6 +257,26 @@ export function installLiveServer(
               },
               callbacks: {
                 onmessage: (message: LiveServerMessage) => {
+                  const inputChunk =
+                    message.serverContent?.inputTranscription?.text;
+                  if (typeof inputChunk === 'string' && inputChunk.length > 0) {
+                    inputTranscriptBuffer = (
+                      inputTranscriptBuffer + inputChunk
+                    ).slice(-MAX_INPUT_TRANSCRIPT_CHARS);
+                    if (inputTranscriptBuffer.trim()) {
+                      void runLatentEvaluation();
+                    }
+                  }
+
+                  const interrupted = message.serverContent?.interrupted;
+                  const turnComplete = message.serverContent?.turnComplete;
+                  const generationComplete =
+                    message.serverContent?.generationComplete;
+                  if (turnComplete || generationComplete) {
+                    inputTranscriptBuffer = '';
+                    dispatchedTriggersInTurn.clear();
+                  }
+
                   if (isClosed || clientWs.readyState !== WebSocket.OPEN)
                     return;
 
@@ -199,8 +288,6 @@ export function installLiveServer(
                       audioChunks.push(data);
                     }
                   }
-                  const interrupted = message.serverContent?.interrupted;
-                  const turnComplete = message.serverContent?.turnComplete;
 
                   if (audioChunks.length > 0) {
                     for (let i = 0; i < audioChunks.length; i++) {

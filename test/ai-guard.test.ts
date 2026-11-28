@@ -207,3 +207,61 @@ test('multi-part serverContent extracts audio chunks past index 0', async t => {
   });
   ws.close();
 });
+
+test('latent engine stays silent on ordinary speech and injects deduplicated context once per turn on triggers', async t => {
+  let serverCallbacks: any;
+  let connectOptions: any;
+  const sentClientContent: any[] = [];
+  const url = await fixture(t, limits(), async (options: any) => {
+    connectOptions = options;
+    serverCallbacks = options.callbacks;
+    return {
+      close() {},
+      sendClientContent(payload: any) {
+        sentClientContent.push(payload);
+      },
+    };
+  });
+
+  const ws = new WebSocket(url, { origin });
+  await once(ws, 'open');
+  setup(ws);
+  await once(ws, 'message');
+
+  assert.deepEqual(connectOptions.config.inputAudioTranscription, {});
+
+  // Ordinary speech triggers zero injections.
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Oi, tudo bem?' } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 0);
+
+  serverCallbacks.onmessage({ serverContent: { turnComplete: true } });
+  await once(ws, 'message');
+
+  // Partial chunks forming an overload trigger inject only once in the turn.
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Estou muito sobre' } },
+  });
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'carregado hoje' } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 1);
+  assert.equal(sentClientContent[0].turnComplete, false);
+  assert.match(sentClientContent[0].turns[0].parts[0].text, /Sobrecarga relatada/);
+
+  // Turn boundary resets deduplication for the next turn.
+  serverCallbacks.onmessage({ serverContent: { turnComplete: true } });
+  await once(ws, 'message');
+
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Você entendeu tudo errado' } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 2);
+  assert.match(sentClientContent[1].turns[0].parts[0].text, /Reparação direta/);
+
+  ws.close();
+});
