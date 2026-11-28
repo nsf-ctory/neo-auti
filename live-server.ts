@@ -7,6 +7,51 @@ import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AiBudget, aiLimits, isOriginAllowed } from './ai-guard';
 
+const CLIENT_ERROR_MESSAGE = 'Falha temporária no atendimento.';
+const MAX_LOG_TEXT_LENGTH = 240;
+
+function sanitizeLogText(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  const raw = typeof value === 'string' ? value : String(value);
+  const redacted = raw
+    .replace(/([?&](?:key|access_token)=)[^&\s]+/gi, '$1<redacted>')
+    .replace(/(Bearer\s+)\S+/gi, '$1<redacted>')
+    .replace(/\bAIza[A-Za-z0-9_-]{10,}\b/g, '<redacted>')
+    .replace(/\bAQ\.[A-Za-z0-9_.-]{10,}\b/g, '<redacted>')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!redacted) return undefined;
+  return redacted.length > MAX_LOG_TEXT_LENGTH
+    ? `${redacted.slice(0, MAX_LOG_TEXT_LENGTH - 3)}...`
+    : redacted;
+}
+
+function describeError(err: unknown): {
+  errorName?: string;
+  errorCode?: string | number;
+  errorMessage?: string;
+} {
+  if (!err || typeof err !== 'object') {
+    return { errorMessage: sanitizeLogText(err) };
+  }
+  const record = err as Record<string, unknown>;
+  const nested =
+    record.error && typeof record.error === 'object'
+      ? (record.error as Record<string, unknown>)
+      : undefined;
+  const rawName = record.name ?? nested?.name;
+  const rawCode = record.code ?? nested?.code ?? record.status ?? nested?.status;
+  const rawMessage = record.message ?? nested?.message ?? err;
+
+  return {
+    ...(typeof rawName === 'string' && rawName ? { errorName: rawName } : {}),
+    ...(typeof rawCode === 'string' || typeof rawCode === 'number'
+      ? { errorCode: rawCode }
+      : {}),
+    errorMessage: sanitizeLogText(rawMessage),
+  };
+}
+
 export function installLiveServer(
   httpServer: Server,
   limits: ReturnType<typeof aiLimits>,
@@ -39,15 +84,54 @@ export function installLiveServer(
       return;
     }
     let session: any = null;
+    let sessionClosed = false;
     let isClosed = false;
     let setupStarted = false;
     let setupPending = false;
+    let setupFailed = false;
+    let model = process.env.GEMINI_LIVE_MODEL?.trim() || 'gemini-3.8-live';
+    let setupAbortReject: ((err: Error) => void) | null = null;
     let messageWindow = Date.now();
     let messages = 0;
-    const setupTimer = setTimeout(
-      () => clientWs.terminate(),
-      limits.setupTimeoutMs
-    );
+
+    const closeSessionOnce = (target: any) => {
+      if (!target || sessionClosed) return;
+      sessionClosed = true;
+      try {
+        target.close();
+      } catch {
+        console.error(JSON.stringify({ event: 'live_close_error' }));
+      }
+    };
+
+    const sendClientError = () => {
+      if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify({ error: CLIENT_ERROR_MESSAGE }));
+      }
+    };
+
+    const setupTimer = setTimeout(() => {
+      console.error(
+        JSON.stringify({
+          event: 'live_setup_timeout',
+          setupPending,
+          model,
+          timeoutMs: limits.setupTimeoutMs,
+        })
+      );
+      if (setupPending && !isClosed) {
+        setupFailed = true;
+        sendClientError();
+        if (clientWs.readyState === WebSocket.OPEN) {
+          clientWs.close(1011, CLIENT_ERROR_MESSAGE);
+        }
+        setupAbortReject?.(new Error('Live setup timeout'));
+        setupAbortReject = null;
+        return;
+      }
+      clientWs.terminate();
+    }, limits.setupTimeoutMs);
+
     const durationTimer = setTimeout(
       () => clientWs.terminate(),
       limits.liveDurationMs
@@ -81,12 +165,18 @@ export function installLiveServer(
             clientWs.terminate();
             return;
           }
+          model = process.env.GEMINI_LIVE_MODEL?.trim() || 'gemini-3.8-live';
           const ai = getGeminiClient();
 
           setupPending = true;
+          const setupAbortPromise = new Promise<never>((_, reject) => {
+            setupAbortReject = reject;
+          });
+          setupAbortPromise.catch(() => {});
+
           try {
-            session = await ai.live.connect({
-              model: process.env.GEMINI_LIVE_MODEL || 'gemini-3.8-live',
+            const connectPromise = ai.live.connect({
+              model,
               config: {
                 responseModalities: [Modality.AUDIO],
                 speechConfig: {
@@ -101,46 +191,120 @@ export function installLiveServer(
                   if (isClosed || clientWs.readyState !== WebSocket.OPEN)
                     return;
 
-                  const audio =
-                    message.serverContent?.modelTurn?.parts?.[0]?.inlineData
-                      ?.data;
+                  const parts = message.serverContent?.modelTurn?.parts ?? [];
+                  const audioChunks: string[] = [];
+                  for (const part of parts) {
+                    const data = part?.inlineData?.data;
+                    if (typeof data === 'string' && data.length > 0) {
+                      audioChunks.push(data);
+                    }
+                  }
                   const interrupted = message.serverContent?.interrupted;
                   const turnComplete = message.serverContent?.turnComplete;
 
-                  clientWs.send(
-                    JSON.stringify({
-                      audio,
-                      interrupted,
-                      turnComplete,
-                    })
-                  );
-                },
-                onclose: () => {
-                  if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-                    clientWs.send(JSON.stringify({ closed: true }));
+                  if (audioChunks.length > 0) {
+                    for (let i = 0; i < audioChunks.length; i++) {
+                      const isLast = i === audioChunks.length - 1;
+                      clientWs.send(
+                        JSON.stringify({
+                          audio: audioChunks[i],
+                          ...(isLast ? { interrupted, turnComplete } : {}),
+                        })
+                      );
+                    }
+                    return;
                   }
-                },
-                onerror: () => {
-                  console.error(
-                    JSON.stringify({ event: 'live_provider_error' })
-                  );
-                  if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
+
+                  if (
+                    interrupted !== undefined ||
+                    turnComplete !== undefined
+                  ) {
                     clientWs.send(
                       JSON.stringify({
-                        error: 'Falha temporária no atendimento.',
+                        interrupted,
+                        turnComplete,
                       })
                     );
                   }
                 },
+                onclose: (event: any) => {
+                  const code = event?.code;
+                  const reason = sanitizeLogText(event?.reason);
+                  if (setupPending || (code !== undefined && code !== 1000)) {
+                    console.error(
+                      JSON.stringify({
+                        event: 'live_provider_close',
+                        phase: setupPending ? 'setup' : 'active',
+                        model,
+                        ...(code !== undefined ? { code } : {}),
+                        ...(reason ? { reason } : {}),
+                      })
+                    );
+                  }
+                  if (setupPending && setupAbortReject) {
+                    const detail = [
+                      code !== undefined ? `code=${code}` : '',
+                      reason ? `reason=${reason}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ');
+                    setupAbortReject(
+                      new Error(
+                        detail
+                          ? `Upstream closed during setup (${detail})`
+                          : 'Upstream closed during setup'
+                      )
+                    );
+                    setupAbortReject = null;
+                    return;
+                  }
+                  if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
+                    clientWs.send(JSON.stringify({ closed: true }));
+                  }
+                },
+                onerror: (event: any) => {
+                  const details = describeError(event?.error ?? event);
+                  console.error(
+                    JSON.stringify({
+                      event: 'live_provider_error',
+                      phase: setupPending ? 'setup' : 'active',
+                      model,
+                      ...details,
+                    })
+                  );
+                  if (setupPending && setupAbortReject) {
+                    setupAbortReject(
+                      new Error(
+                        details.errorMessage ||
+                          'Upstream error during setup'
+                      )
+                    );
+                    setupAbortReject = null;
+                    return;
+                  }
+                  sendClientError();
+                },
               },
             });
+
+            const guardedConnect = connectPromise.then((resolvedSession) => {
+              if (isClosed || setupFailed) {
+                closeSessionOnce(resolvedSession);
+              }
+              return resolvedSession;
+            });
+            guardedConnect.catch(() => {});
+
+            session = await Promise.race([guardedConnect, setupAbortPromise]);
           } finally {
             setupPending = false;
+            setupAbortReject = null;
             if (isClosed) release();
           }
+
           clearTimeout(setupTimer);
           if (isClosed) {
-            session.close();
+            closeSessionOnce(session);
             return;
           }
           clientWs.send(JSON.stringify({ ready: true }));
@@ -152,12 +316,24 @@ export function installLiveServer(
             audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
           });
         }
-      } catch (err: any) {
-        console.error(JSON.stringify({ event: 'live_message_error' }));
-        if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(
-            JSON.stringify({ error: 'Falha temporária no atendimento.' })
-          );
+      } catch (err: unknown) {
+        const isSetupError = setupStarted && !session;
+        if (isSetupError) {
+          clearTimeout(setupTimer);
+        }
+        console.error(
+          JSON.stringify({
+            event: isSetupError ? 'live_setup_error' : 'live_message_error',
+            model,
+            ...describeError(err),
+          })
+        );
+        if (!setupFailed) {
+          if (isSetupError) setupFailed = true;
+          sendClientError();
+          if (isSetupError && clientWs.readyState === WebSocket.OPEN) {
+            clientWs.close(1011, CLIENT_ERROR_MESSAGE);
+          }
         }
       }
     });
@@ -166,14 +342,9 @@ export function installLiveServer(
       isClosed = true;
       clearTimeout(setupTimer);
       clearTimeout(durationTimer);
+      setupAbortReject = null;
       if (!setupPending) release();
-      if (session) {
-        try {
-          session.close();
-        } catch (e) {
-          console.error(JSON.stringify({ event: 'live_close_error' }));
-        }
-      }
+      closeSessionOnce(session);
     });
   });
 

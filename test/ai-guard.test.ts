@@ -139,3 +139,71 @@ test('live concurrency, message burst, idle setup and kill switch block provider
   request.destroy(); blocked.terminate();
   assert.equal(calls, 0);
 });
+
+test('upstream rejection or close during setup sends error and closes cleanly without hanging', async t => {
+  const failingUrl = await fixture(
+    t,
+    limits({ setupTimeoutMs: 5000 }),
+    async () => {
+      throw new Error('MetadataLookupWarning: auth failed ?key=secret123');
+    }
+  );
+  const ws1 = new WebSocket(failingUrl, { origin });
+  await once(ws1, 'open');
+  setup(ws1);
+  const [msgRaw] = await once(ws1, 'message');
+  assert.deepEqual(JSON.parse(msgRaw.toString()), {
+    error: 'Falha temporária no atendimento.',
+  });
+  const [closeCode1] = await once(ws1, 'close');
+  assert.equal(closeCode1, 1011);
+
+  const closingUrl = await fixture(
+    t,
+    limits({ setupTimeoutMs: 5000 }),
+    async ({ callbacks }: any) => {
+      setTimeout(() => {
+        callbacks.onclose({ code: 1007, reason: 'Invalid resource field' });
+      }, 10);
+      return new Promise(() => {});
+    }
+  );
+  const ws2 = new WebSocket(closingUrl, { origin });
+  await once(ws2, 'open');
+  setup(ws2);
+  const [msgRaw2] = await once(ws2, 'message');
+  assert.deepEqual(JSON.parse(msgRaw2.toString()), {
+    error: 'Falha temporária no atendimento.',
+  });
+  const [closeCode2] = await once(ws2, 'close');
+  assert.equal(closeCode2, 1011);
+});
+
+test('multi-part serverContent extracts audio chunks past index 0', async t => {
+  let serverCallbacks: any;
+  const url = await fixture(t, limits(), async ({ callbacks }: any) => {
+    serverCallbacks = callbacks;
+    return { close() {} };
+  });
+  const ws = new WebSocket(url, { origin });
+  await once(ws, 'open');
+  setup(ws);
+  const [readyRaw] = await once(ws, 'message');
+  assert.deepEqual(JSON.parse(readyRaw.toString()), { ready: true });
+
+  serverCallbacks.onmessage({
+    serverContent: {
+      modelTurn: {
+        parts: [{ text: 'ignored' }, { inlineData: { data: 'abc123' } }],
+      },
+      turnComplete: true,
+    },
+  });
+
+  const [audioRaw] = await once(ws, 'message');
+  assert.deepEqual(JSON.parse(audioRaw.toString()), {
+    audio: 'abc123',
+    turnComplete: true,
+  });
+  ws.close();
+});

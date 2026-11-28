@@ -55,3 +55,15 @@ test('security headers permit voice transport without exposing server details', 
   );
   assert.equal(response.headers.get('x-powered-by'), null);
 });
+
+test('dotfile paths return 404 instead of SPA fallback while /.well-known remains allowed', async (t) => {
+  const baseUrl = await fixture(t);
+
+  for (const blockedPath of ['/.env', '/.git/HEAD', '/nested/.env.local']) {
+    const response = await fetch(`${baseUrl}${blockedPath}`);
+    assert.equal(response.status, 404, `expected 404 for ${blockedPath}`);
+  }
+
+  const wellKnown = await fetch(`${baseUrl}/.well-known/assetlinks.json`);
+  assert.equal(wellKnown.status, 200);
+});
