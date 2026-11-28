@@ -1,7 +1,8 @@
-const CACHE_VERSION = 'auti-shell-2026.11.16.2';
+const CACHE_VERSION = 'auti-shell-2026.11.28.1';
 const SHELL_ASSETS = [
   '/',
   '/ball_auti.webp',
+  '/favicon.ico',
   '/manifest.webmanifest',
   '/pwa-192.png',
   '/pwa-512.png',
