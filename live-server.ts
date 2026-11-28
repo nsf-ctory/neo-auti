@@ -6,6 +6,7 @@ import {
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AiBudget, aiLimits, isOriginAllowed } from './ai-guard';
+import { createVoiceBudget, ElevenVoiceTurn, readVoiceConfig } from './eleven-voice';
 
 export function installLiveServer(
   httpServer: Server,
@@ -13,7 +14,8 @@ export function installLiveServer(
   aiBudget: AiBudget,
   getGeminiClient: () => GoogleGenAI,
   publicInstruction: string,
-  liveVoice = 'Charon'
+  liveVoice = 'Charon',
+  voiceConfig = readVoiceConfig()
 ) {
   const allowedVoices = new Set([
     'Kore',
@@ -24,6 +26,7 @@ export function installLiveServer(
   ]);
   const selectedVoice = allowedVoices.has(liveVoice) ? liveVoice : 'Charon';
 
+  const reserveVoice = createVoiceBudget(voiceConfig?.maxProcessChars ?? 0);
   const wss = new WebSocketServer({
     server: httpServer,
     path: '/api/live',
@@ -40,6 +43,9 @@ export function installLiveServer(
     }
     let session: any = null;
     let isClosed = false;
+    const externalVoice = voiceConfig ? new ElevenVoiceTurn(voiceConfig, reserveVoice, (message) => {
+      if (!isClosed && clientWs.readyState === WebSocket.OPEN) clientWs.send(JSON.stringify(message));
+    }) : null;
     let setupStarted = false;
     let setupPending = false;
     let messageWindow = Date.now();
@@ -95,11 +101,21 @@ export function installLiveServer(
                   },
                 },
                 systemInstruction: publicInstruction,
+                ...(externalVoice ? { outputAudioTranscription: {}, inputAudioTranscription: {} } : {}),
               },
               callbacks: {
                 onmessage: (message: LiveServerMessage) => {
                   if (isClosed || clientWs.readyState !== WebSocket.OPEN)
                     return;
+
+                  if (externalVoice) {
+                    const content = message.serverContent;
+                    if (content?.interrupted) { externalVoice.interrupt(); return; }
+                    if (content?.inputTranscription?.text) externalVoice.userSpeech();
+                    if (content?.outputTranscription?.text) externalVoice.append(content.outputTranscription.text);
+                    if (content?.turnComplete) void externalVoice.finish();
+                    return; // Never forward Gemini audio while the external voice is selected.
+                  }
 
                   const audio =
                     message.serverContent?.modelTurn?.parts?.[0]?.inlineData
@@ -116,11 +132,13 @@ export function installLiveServer(
                   );
                 },
                 onclose: () => {
+                  externalVoice?.close();
                   if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
                     clientWs.send(JSON.stringify({ closed: true }));
                   }
                 },
                 onerror: () => {
+                  externalVoice?.close();
                   console.error(
                     JSON.stringify({ event: 'live_provider_error' })
                   );
@@ -164,6 +182,7 @@ export function installLiveServer(
 
     clientWs.on('close', () => {
       isClosed = true;
+      externalVoice?.close();
       clearTimeout(setupTimer);
       clearTimeout(durationTimer);
       if (!setupPending) release();
