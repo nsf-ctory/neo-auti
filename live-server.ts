@@ -2,11 +2,14 @@ import {
   Modality,
   type GoogleGenAI,
   type LiveServerMessage,
+  type Session,
 } from '@google/genai';
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AiBudget, aiLimits, isOriginAllowed } from './ai-guard';
 import { createVoiceBudget, ElevenVoiceTurn, readVoiceConfig } from './eleven-voice';
+
+const MAX_CLIENT_SEND_QUEUE_BYTES = 256 * 1024;
 
 export function installLiveServer(
   httpServer: Server,
@@ -36,16 +39,23 @@ export function installLiveServer(
   });
 
   wss.on('connection', (clientWs: WebSocket) => {
+    clientWs.on('error', () => clientWs.terminate());
     const release = aiBudget.acquire();
     if (!release) {
       clientWs.close(1013, 'Atendimento ocupado.');
       return;
     }
-    let session: any = null;
+    let session: Session | null = null;
     let isClosed = false;
-    const externalVoice = voiceConfig ? new ElevenVoiceTurn(voiceConfig, reserveVoice, (message) => {
-      if (!isClosed && clientWs.readyState === WebSocket.OPEN) clientWs.send(JSON.stringify(message));
-    }) : null;
+    const send = (message: object) => {
+      if (isClosed || clientWs.readyState !== WebSocket.OPEN) return;
+      if (clientWs.bufferedAmount >= MAX_CLIENT_SEND_QUEUE_BYTES) {
+        clientWs.terminate();
+        return;
+      }
+      clientWs.send(JSON.stringify(message));
+    };
+    const externalVoice = voiceConfig ? new ElevenVoiceTurn(voiceConfig, reserveVoice, send) : null;
     let setupStarted = false;
     let setupPending = false;
     let messageWindow = Date.now();
@@ -58,7 +68,6 @@ export function installLiveServer(
       () => clientWs.terminate(),
       limits.liveDurationMs
     );
-    clientWs.on('error', () => clientWs.terminate());
 
     clientWs.on('message', async (raw) => {
       try {
@@ -83,7 +92,7 @@ export function installLiveServer(
             return;
           }
           setupStarted = true; // Reserve before awaiting the provider connection.
-          if (typeof msg.setup !== 'object') {
+          if (typeof msg.setup !== 'object' || Array.isArray(msg.setup)) {
             clientWs.terminate();
             return;
           }
@@ -123,18 +132,13 @@ export function installLiveServer(
                   const interrupted = message.serverContent?.interrupted;
                   const turnComplete = message.serverContent?.turnComplete;
 
-                  clientWs.send(
-                    JSON.stringify({
-                      audio,
-                      interrupted,
-                      turnComplete,
-                    })
-                  );
+                  send({ audio, interrupted, turnComplete });
                 },
                 onclose: () => {
                   externalVoice?.close();
                   if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-                    clientWs.send(JSON.stringify({ closed: true }));
+                    send({ closed: true });
+                    clientWs.close(1000);
                   }
                 },
                 onerror: () => {
@@ -143,11 +147,8 @@ export function installLiveServer(
                     JSON.stringify({ event: 'live_provider_error' })
                   );
                   if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-                    clientWs.send(
-                      JSON.stringify({
-                        error: 'Falha temporária no atendimento.',
-                      })
-                    );
+                    send({ error: 'Falha temporária no atendimento.' });
+                    clientWs.close(1011);
                   }
                 },
               },
@@ -161,7 +162,7 @@ export function installLiveServer(
             session.close();
             return;
           }
-          clientWs.send(JSON.stringify({ ready: true }));
+          send({ ready: true });
           return;
         }
 
@@ -170,12 +171,11 @@ export function installLiveServer(
             audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
           });
         }
-      } catch (err: any) {
+      } catch {
         console.error(JSON.stringify({ event: 'live_message_error' }));
         if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(
-            JSON.stringify({ error: 'Falha temporária no atendimento.' })
-          );
+          send({ error: 'Falha temporária no atendimento.' });
+          clientWs.close(1011);
         }
       }
     });
@@ -189,7 +189,7 @@ export function installLiveServer(
       if (session) {
         try {
           session.close();
-        } catch (e) {
+        } catch {
           console.error(JSON.stringify({ event: 'live_close_error' }));
         }
       }
