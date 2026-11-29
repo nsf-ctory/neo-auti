@@ -46,7 +46,7 @@ test('interruption cancels an active request and suppresses stale audio', async 
     return new Promise<Response>((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
   };
   const turn = new ElevenVoiceTurn(config, createVoiceBudget(300), e => events.push(e), fake);
-  turn.append('Olá'); const pending = turn.finish(); turn.interrupt(); await pending;
+  turn.append('Olá'); const pending = turn.finish(); await Promise.resolve(); turn.interrupt(); await pending;
   assert.equal(signal?.aborted, true);
   assert.deepEqual(events, [{ interrupted: true }]);
 });
@@ -56,4 +56,28 @@ test('provider error is generic and does not switch voices mid-turn', async () =
   const turn = new ElevenVoiceTurn(config, createVoiceBudget(300), e => events.push(e), fake);
   turn.append('Olá'); await turn.finish();
   assert.deepEqual(events, [{ interrupted: true, error: 'Voz temporariamente indisponível.', turnComplete: true }]);
+});
+
+test('complete sentences stream before turn completion and preserve order', async () => {
+  const events: any[] = [];
+  const spoken: string[] = [];
+  const fake: typeof fetch = async (_url, init) => {
+    spoken.push(JSON.parse(String(init?.body)).text);
+    return new Response(Uint8Array.of(1, 2));
+  };
+  const turn = new ElevenVoiceTurn({...config, maxTurnChars: 200}, createVoiceBudget(300), e => events.push(e), fake);
+  const first = 'Esta frase tem comprimento suficiente para iniciar a síntese.';
+  turn.append(first + ' ');
+  await Promise.resolve();
+  assert.deepEqual(spoken, [first]);
+  assert.equal(events.some(e => e.turnComplete), false);
+  turn.append('E agora concluímos o raciocínio.');
+  await turn.finish();
+  assert.deepEqual(spoken, [first, 'E agora concluímos o raciocínio.']);
+  assert.deepEqual(events.at(-1), {turnComplete: true});
+});
+test('default pilot budgets allow longer responses', () => {
+  const c = readVoiceConfig({AUTI_VOICE_PROVIDER:'elevenlabs', AUTI_ELEVENLABS_PILOT_ACK:'true', ELEVENLABS_API_KEY:'fake'});
+  assert.equal(c?.maxTurnChars, 2000);
+  assert.equal(c?.maxSessionChars, 10000);
 });
