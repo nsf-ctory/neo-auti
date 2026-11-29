@@ -265,3 +265,41 @@ test('latent engine stays silent on ordinary speech and injects deduplicated con
 
   ws.close();
 });
+
+test('selected external voice never receives Gemini native audio and makes no network call', async t => {
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => { fetchCalls++; throw new Error('network disabled in tests'); }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  let callbacks: any, connectConfig: any;
+  const config = limits();
+  const server = createServer();
+  const voiceConfig = { key: 'test', voiceId: 'test', model: 'test', maxTurnChars: 2000, maxSessionChars: 100, maxProcessChars: 100 };
+  const wsServer = installLiveServer(server, config, new AiBudget(config), () => ({
+    live: { connect: async (options: any) => { callbacks = options.callbacks; connectConfig = options.config; return { close() {} }; } },
+  }) as any, 'test', 'Charon', voiceConfig);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const client of wsServer.clients) client.terminate();
+    await new Promise<void>(resolve => wsServer.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as { port: number }).port}/api/live`, { origin });
+  const received: any[] = [];
+  ws.on('message', raw => received.push(JSON.parse(raw.toString())));
+  await once(ws, 'open'); setup(ws);
+  while (!received.length) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(received.shift(), { ready: true });
+  assert.deepEqual(connectConfig.outputAudioTranscription, {});
+
+  callbacks.onmessage({ serverContent: { modelTurn: { parts: [{ inlineData: { data: 'GEMINI_NATIVE_AUDIO' } }] } } });
+  callbacks.onmessage({ serverContent: { outputTranscription: { text: 'Oi.' }, turnComplete: true } });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(JSON.stringify(received).includes('GEMINI_NATIVE_AUDIO'), false);
+  assert.equal(received.some(m => 'audio' in m && m.audio === 'GEMINI_NATIVE_AUDIO'), false);
+  // Short text is below the incremental threshold, so it is flushed on turn end and fails fast without a real request.
+  assert.equal(fetchCalls, 1); // stubbed: the external provider is reached only through the mocked fetch
+  assert.deepEqual(received, [{ interrupted: true, error: 'Voz temporariamente indisponível.' }, { turnComplete: true }]);
+  assert.equal(JSON.stringify(received).includes('network disabled'), false);
+  ws.close();
+});

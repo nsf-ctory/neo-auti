@@ -6,13 +6,12 @@ import {
   floatTo16BitPCM,
   pcmToBase64,
 } from '../utils/liveAudio';
+import { nextCallStatus, type CallStatus } from '../utils/liveEvents';
 
 interface LiveVoiceModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
-
-type CallStatus = 'connecting' | 'listening' | 'speaking' | 'error';
 
 export function LiveVoiceModal({ isOpen, onClose }: LiveVoiceModalProps) {
   const [status, setStatus] = useState<CallStatus>('connecting');
@@ -93,20 +92,10 @@ export function LiveVoiceModal({ isOpen, onClose }: LiveVoiceModalProps) {
       if (!active) return;
       try {
         const message = JSON.parse(event.data);
-        if (message.ready) {
-          setStatus('listening');
-          void startMicCapture(ws);
-        }
-        if (message.interrupted) {
-          player.interrupt();
-          setStatus('listening');
-        }
-        if (message.audio) {
-          setStatus('speaking');
-          player.playChunk(message.audio);
-        }
-        if (message.turnComplete) setStatus('listening');
-        if (message.error) setStatus('error');
+        if (message.ready) void startMicCapture(ws);
+        if (message.interrupted) player.interrupt();
+        if (message.audio) player.playChunk(message.audio);
+        setStatus((current) => nextCallStatus(current, message));
       } catch {
         setStatus('error');
       }

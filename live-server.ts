@@ -369,7 +369,7 @@ export function installLiveServer(
                     return;
                   }
                   if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-                    clientWs.send(JSON.stringify({ closed: true }));
+                    send({ closed: true });
                   }
                 },
                 onerror: (event: any) => {
