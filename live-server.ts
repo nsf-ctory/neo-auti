@@ -2,6 +2,7 @@ import {
   Modality,
   type GoogleGenAI,
   type LiveServerMessage,
+  type Session,
 } from '@google/genai';
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -53,6 +54,9 @@ function describeError(err: unknown): {
     errorMessage: sanitizeLogText(rawMessage),
   };
 }
+import { createVoiceBudget, ElevenVoiceTurn, readVoiceConfig } from './eleven-voice';
+
+const MAX_CLIENT_SEND_QUEUE_BYTES = 256 * 1024;
 
 export function installLiveServer(
   httpServer: Server,
@@ -60,7 +64,8 @@ export function installLiveServer(
   aiBudget: AiBudget,
   getGeminiClient: () => GoogleGenAI,
   publicInstruction: string,
-  liveVoice = 'Charon'
+  liveVoice = 'Charon',
+  voiceConfig = readVoiceConfig()
 ) {
   const allowedVoices = new Set([
     'Kore',
@@ -71,6 +76,7 @@ export function installLiveServer(
   ]);
   const selectedVoice = allowedVoices.has(liveVoice) ? liveVoice : 'Charon';
 
+  const reserveVoice = createVoiceBudget(voiceConfig?.maxProcessChars ?? 0);
   const wss = new WebSocketServer({
     server: httpServer,
     path: '/api/live',
@@ -80,6 +86,7 @@ export function installLiveServer(
   });
 
   wss.on('connection', (clientWs: WebSocket) => {
+    clientWs.on('error', () => clientWs.terminate());
     const release = aiBudget.acquire();
     if (!release) {
       clientWs.close(1013, 'Atendimento ocupado.');
@@ -88,6 +95,15 @@ export function installLiveServer(
     let session: any = null;
     let sessionClosed = false;
     let isClosed = false;
+    const send = (message: object) => {
+      if (isClosed || clientWs.readyState !== WebSocket.OPEN) return;
+      if (clientWs.bufferedAmount >= MAX_CLIENT_SEND_QUEUE_BYTES) {
+        clientWs.terminate();
+        return;
+      }
+      clientWs.send(JSON.stringify(message));
+    };
+    const externalVoice = voiceConfig ? new ElevenVoiceTurn(voiceConfig, reserveVoice, send) : null;
     let setupStarted = false;
     let setupPending = false;
     let setupFailed = false;
@@ -204,7 +220,6 @@ export function installLiveServer(
       () => clientWs.terminate(),
       limits.liveDurationMs
     );
-    clientWs.on('error', () => clientWs.terminate());
 
     clientWs.on('message', async (raw) => {
       try {
@@ -229,7 +244,7 @@ export function installLiveServer(
             return;
           }
           setupStarted = true; // Reserve before awaiting the provider connection.
-          if (typeof msg.setup !== 'object') {
+          if (typeof msg.setup !== 'object' || Array.isArray(msg.setup)) {
             clientWs.terminate();
             return;
           }
@@ -254,6 +269,7 @@ export function installLiveServer(
                   },
                 },
                 systemInstruction: publicInstruction,
+                ...(externalVoice ? { outputAudioTranscription: {} } : {}),
               },
               callbacks: {
                 onmessage: (message: LiveServerMessage) => {
@@ -280,6 +296,19 @@ export function installLiveServer(
                   if (isClosed || clientWs.readyState !== WebSocket.OPEN)
                     return;
 
+                  if (externalVoice) {
+                    const content = message.serverContent;
+                    if (content?.interrupted) {
+                      externalVoice.interrupt();
+                      return;
+                    }
+                    if (content?.inputTranscription?.text) externalVoice.userSpeech();
+                    if (content?.outputTranscription?.text)
+                      externalVoice.append(content.outputTranscription.text);
+                    if (content?.turnComplete) void externalVoice.finish();
+                    return; // Never forward Gemini audio while the external voice is selected.
+                  }
+
                   const parts = message.serverContent?.modelTurn?.parts ?? [];
                   const audioChunks: string[] = [];
                   for (const part of parts) {
@@ -292,12 +321,10 @@ export function installLiveServer(
                   if (audioChunks.length > 0) {
                     for (let i = 0; i < audioChunks.length; i++) {
                       const isLast = i === audioChunks.length - 1;
-                      clientWs.send(
-                        JSON.stringify({
-                          audio: audioChunks[i],
-                          ...(isLast ? { interrupted, turnComplete } : {}),
-                        })
-                      );
+                      send({
+                        audio: audioChunks[i],
+                        ...(isLast ? { interrupted, turnComplete } : {}),
+                      });
                     }
                     return;
                   }
@@ -306,15 +333,11 @@ export function installLiveServer(
                     interrupted !== undefined ||
                     turnComplete !== undefined
                   ) {
-                    clientWs.send(
-                      JSON.stringify({
-                        interrupted,
-                        turnComplete,
-                      })
-                    );
+                    send({ interrupted, turnComplete });
                   }
                 },
                 onclose: (event: any) => {
+                  externalVoice?.close();
                   const code = event?.code;
                   const reason = sanitizeLogText(event?.reason);
                   if (setupPending || (code !== undefined && code !== 1000)) {
@@ -350,6 +373,7 @@ export function installLiveServer(
                   }
                 },
                 onerror: (event: any) => {
+                  externalVoice?.close();
                   const details = describeError(event?.error ?? event);
                   console.error(
                     JSON.stringify({
@@ -394,7 +418,7 @@ export function installLiveServer(
             closeSessionOnce(session);
             return;
           }
-          clientWs.send(JSON.stringify({ ready: true }));
+          send({ ready: true });
           return;
         }
 
@@ -427,6 +451,7 @@ export function installLiveServer(
 
     clientWs.on('close', () => {
       isClosed = true;
+      externalVoice?.close();
       clearTimeout(setupTimer);
       clearTimeout(durationTimer);
       setupAbortReject = null;
