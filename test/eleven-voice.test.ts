@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createVoiceBudget, ElevenVoiceTurn, readVoiceConfig } from '../eleven-voice';
 
-const config = { key: 'fake-key', voiceId: 'test-voice', model: 'eleven_flash_v2_5',
+const config = { key: 'fake-key', voiceId: 'test-voice', model: 'eleven_v4',
   maxTurnChars: 100, maxSessionChars: 200, maxProcessChars: 300 };
 test('voice pilot is disabled by default and requires explicit opt-in', () => {
   assert.equal(readVoiceConfig({}), null);
@@ -59,26 +59,30 @@ test('provider error is generic and does not switch voices mid-turn', async () =
   assert.deepEqual(events, [{ interrupted: true, error: 'Voz temporariamente indisponível.' }, { turnComplete: true }]);
 });
 
-test('complete sentences stream before turn completion and preserve order', async () => {
+test('complete sentences stream before turn completion, preserve order and pass previous_text', async () => {
   const events: any[] = [];
-  const spoken: string[] = [];
+  const payloads: Array<{ text: string; previous_text?: string; model_id: string }> = [];
   const fake: typeof fetch = async (_url, init) => {
-    spoken.push(JSON.parse(String(init?.body)).text);
+    payloads.push(JSON.parse(String(init?.body)));
     return new Response(Uint8Array.of(1, 2));
   };
-  const turn = new ElevenVoiceTurn({...config, maxTurnChars: 200}, createVoiceBudget(300), e => events.push(e), fake);
-  const first = 'Esta frase tem comprimento suficiente para iniciar a síntese.';
+  const turn = new ElevenVoiceTurn({...config, maxTurnChars: 300}, createVoiceBudget(400), e => events.push(e), fake);
+  const first = 'Esta frase tem comprimento suficiente para iniciar a síntese incremental com prosódia contínua.';
   turn.append(first + ' ');
   await Promise.resolve();
-  assert.deepEqual(spoken, [first]);
+  assert.deepEqual(payloads.map(p => p.text), [first]);
+  assert.equal(payloads[0].previous_text, undefined);
+  assert.equal(payloads[0].model_id, 'eleven_v4');
   assert.equal(events.some(e => e.turnComplete), false);
   turn.append('E agora concluímos o raciocínio.');
   await turn.finish();
-  assert.deepEqual(spoken, [first, 'E agora concluímos o raciocínio.']);
+  assert.deepEqual(payloads.map(p => p.text), [first, 'E agora concluímos o raciocínio.']);
+  assert.equal(payloads[1].previous_text, first);
   assert.deepEqual(events.at(-1), {turnComplete: true});
 });
-test('default pilot budgets allow longer responses', () => {
+test('default pilot budgets and reference model use eleven_v4', () => {
   const c = readVoiceConfig({AUTI_VOICE_PROVIDER:'elevenlabs', AUTI_ELEVENLABS_PILOT_ACK:'true', ELEVENLABS_API_KEY:'fake'});
+  assert.equal(c?.model, 'eleven_v4');
   assert.equal(c?.maxTurnChars, 2000);
   assert.equal(c?.maxSessionChars, 10000);
 });

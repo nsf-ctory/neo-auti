@@ -9,7 +9,7 @@ const ADAPTATION_INSTRUCTIONS = {
   resume:
     'Adaptação retomada com as preferências ativas nesta conversa.',
   reset:
-    'Preferências desta conversa reiniciadas para o padrão natural, curto e acolhedor.',
+    'Preferências desta conversa reiniciadas para o padrão natural, proporcional e acolhedor.',
   overload:
     'Sobrecarga relatada agora: responda em uma ou duas frases bem curtas, com uma única ideia simples, voz ainda mais calma e sem pressionar por resposta.',
   length_short:
