@@ -15,7 +15,7 @@ export function readVoiceConfig(env: NodeJS.ProcessEnv = process.env): VoiceConf
   const key = env.ELEVENLABS_API_KEY?.trim();
   const voiceId = env.ELEVENLABS_VOICE_ID?.trim() || 'n2a9VtkZLl8j1FSXHsL7';
   if (!key || !/^[a-zA-Z0-9_-]{1,80}$/.test(voiceId)) throw new Error('Invalid ElevenLabs pilot credentials');
-  return { key, voiceId, model: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
+  return { key, voiceId, model: env.ELEVENLABS_MODEL_ID || 'eleven_v4',
     maxTurnChars: positive(env.AUTI_ELEVENLABS_MAX_TURN_CHARS, 2000, 2000),
     maxSessionChars: positive(env.AUTI_ELEVENLABS_MAX_SESSION_CHARS, 10000, 10000),
     maxProcessChars: positive(env.AUTI_ELEVENLABS_MAX_PROCESS_CHARS, 10000, 100000) };
@@ -39,6 +39,7 @@ export class ElevenVoiceTurn {
   private failed = false;
   private providerFailed = false;
   private used = 0;
+  private previousText = '';
   private active: AbortController | null = null;
   private closed = false;
   constructor(private config: VoiceConfig, private reserve: (n: number) => boolean,
@@ -50,12 +51,12 @@ export class ElevenVoiceTurn {
       this.text = ''; this.overflow = true; return;
     }
     this.text += fragment;
-    // Wait for whitespace after punctuation to avoid splitting a partial token.
+    // Wait for whitespace after punctuation to avoid splitting a partial token or short clause.
     const boundary = /[.!?…](?:["”’)]*)\s+/g;
     let match: RegExpExecArray | null;
     let end = 0;
     while ((match = boundary.exec(this.text))) end = match.index + match[0].length;
-    if (end && this.text.slice(0, end).trim().length >= 40) {
+    if (end && this.text.slice(0, end).trim().length >= 80) {
       this.enqueue(this.text.slice(0, end).trim());
       this.text = this.text.slice(end);
     }
@@ -69,7 +70,7 @@ export class ElevenVoiceTurn {
   interrupt() {
     if (this.closed) return;
     this.generation++; this.queue = Promise.resolve(); this.turnChars = 0; this.failed = false; this.providerFailed = false;
-    this.text = ''; this.overflow = false;
+    this.text = ''; this.previousText = ''; this.overflow = false;
     this.active?.abort(); this.active = null;
     this.emit({ interrupted: true });
   }
@@ -79,7 +80,7 @@ export class ElevenVoiceTurn {
     this.interrupt();
   }
   close() {
-    this.generation++; this.closed = true; this.text = ''; this.overflow = false;
+    this.generation++; this.closed = true; this.text = ''; this.previousText = ''; this.overflow = false;
     this.active?.abort(); this.active = null;
   }
   async finish() {
@@ -92,7 +93,7 @@ export class ElevenVoiceTurn {
     if (this.closed || generation !== this.generation) return;
     if (overflow && !this.failed) this.emit({ error: 'Limite de voz do piloto atingido.' });
     const providerFailed = this.providerFailed;
-    this.failed = false; this.providerFailed = false;
+    this.failed = false; this.providerFailed = false; this.previousText = '';
     if (providerFailed) {
       this.emit({ interrupted: true, error: 'Voz temporariamente indisponível.' });
     }
@@ -105,6 +106,7 @@ export class ElevenVoiceTurn {
       this.emit({ error: 'Limite de voz do piloto atingido.' }); return;
     }
     this.used += text.length;
+    const previousText = this.previousText;
     const controller = new AbortController();
     this.active = controller;
     const timer = setTimeout(() => controller.abort(), 45000);
@@ -114,8 +116,13 @@ export class ElevenVoiceTurn {
       const response = await this.request(url, {
         method: 'POST', signal: controller.signal, redirect: 'error',
         headers: { 'xi-api-key': this.config.key, 'Content-Type': 'application/json', Accept: 'application/octet-stream' },
-        body: JSON.stringify({ text, model_id: this.config.model, language_code: 'pt',
-          voice_settings: { stability: 0.48, similarity_boost: 0.75, style: 0, use_speaker_boost: false } }),
+        body: JSON.stringify({
+          text,
+          model_id: this.config.model,
+          language_code: 'pt',
+          ...(previousText ? { previous_text: previousText } : {}),
+          voice_settings: { stability: 0.6, similarity_boost: 0.75, style: 0, use_speaker_boost: false },
+        }),
       });
       if (!response.ok || !response.body) {
         void response.body?.cancel().catch(() => {});
@@ -139,6 +146,7 @@ export class ElevenVoiceTurn {
             this.emit({ audio: bytes.subarray(i, Math.min(i + 9600, even)).toString('base64') });
         }
         if (current() && (!received || carry.length || controller.signal.aborted)) throw new Error('Incomplete PCM');
+        if (current()) this.previousText = text.slice(-240);
       } finally {
         void reader.cancel().catch(() => {});
         reader.releaseLock();

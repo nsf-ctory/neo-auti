@@ -291,7 +291,11 @@ test('selected external voice never receives Gemini native audio and makes no ne
   while (!received.length) await new Promise(resolve => setTimeout(resolve, 5));
   assert.deepEqual(received.shift(), { ready: true });
   assert.deepEqual(connectConfig.outputAudioTranscription, {});
+  assert.equal(connectConfig.realtimeInputConfig?.automaticActivityDetection?.endOfSpeechSensitivity, 'END_SENSITIVITY_LOW');
+  assert.equal(connectConfig.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 1400);
 
+  // Delayed inputTranscription chunks must not cause false interruptions.
+  callbacks.onmessage({ serverContent: { inputTranscription: { text: 'Olá, ' } } });
   callbacks.onmessage({ serverContent: { modelTurn: { parts: [{ inlineData: { data: 'GEMINI_NATIVE_AUDIO' } }] } } });
   callbacks.onmessage({ serverContent: { outputTranscription: { text: 'Oi.' }, turnComplete: true } });
   await new Promise(resolve => setTimeout(resolve, 30));

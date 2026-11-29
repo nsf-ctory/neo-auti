@@ -1,4 +1,5 @@
 import {
+  EndSensitivity,
   Modality,
   type GoogleGenAI,
   type LiveServerMessage,
@@ -263,6 +264,12 @@ export function installLiveServer(
               config: {
                 responseModalities: [Modality.AUDIO],
                 inputAudioTranscription: {},
+                realtimeInputConfig: {
+                  automaticActivityDetection: {
+                    endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+                    silenceDurationMs: 1400,
+                  },
+                },
                 speechConfig: {
                   voiceConfig: {
                     prebuiltVoiceConfig: { voiceName: selectedVoice },
@@ -302,7 +309,6 @@ export function installLiveServer(
                       externalVoice.interrupt();
                       return;
                     }
-                    if (content?.inputTranscription?.text) externalVoice.userSpeech();
                     if (content?.outputTranscription?.text)
                       externalVoice.append(content.outputTranscription.text);
                     if (content?.turnComplete) void externalVoice.finish();
