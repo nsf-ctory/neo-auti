@@ -86,3 +86,24 @@ test('default pilot budgets and reference model use eleven_v4', () => {
   assert.equal(c?.maxTurnChars, 2000);
   assert.equal(c?.maxSessionChars, 10000);
 });
+test('budget warning fires once near 85% of session limit and blocked hook reports scope', async () => {
+  let warnings = 0;
+  const blocked: string[] = [];
+  const fake: typeof fetch = async () => new Response(Uint8Array.of(1, 2));
+  const turn = new ElevenVoiceTurn(
+    { ...config, maxTurnChars: 100, maxSessionChars: 20 },
+    createVoiceBudget(100),
+    () => {},
+    fake,
+    {
+      onBudgetWarning: () => { warnings++; },
+      onBudgetBlocked: (scope) => blocked.push(scope),
+    }
+  );
+  turn.append('12345678901234567'); // 17/20 = 85%
+  await turn.finish();
+  assert.equal(warnings, 1);
+  turn.append('12345'); // exceeds session 20
+  await turn.finish();
+  assert.deepEqual(blocked, ['session']);
+});

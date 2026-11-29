@@ -68,7 +68,7 @@ export function installLiveServer(
   publicInstruction: string,
   liveVoice = 'Charon',
   voiceConfig = readVoiceConfig(),
-  options: { safetyOnly?: boolean; accessToken?: string } = {}
+  options: { safetyOnly?: boolean; accessToken?: string; warningLeadMs?: number } = {}
 ) {
   const allowedVoices = new Set([
     'Kore',
@@ -108,7 +108,42 @@ export function installLiveServer(
       }
       clientWs.send(JSON.stringify(message));
     };
-    const externalVoice = voiceConfig ? new ElevenVoiceTurn(voiceConfig, reserveVoice, send) : null;
+    let wrapUpInjected = false;
+    const injectWrapUpHint = (reason: 'duration' | 'voice_budget') => {
+      if (wrapUpInjected || isClosed || !session || typeof session.sendClientContent !== 'function') {
+        return;
+      }
+      wrapUpInjected = true;
+      console.info(JSON.stringify({ event: 'live_wrapup_hint', reason }));
+      try {
+        session.sendClientContent({
+          turns: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: '[ajuste silencioso de contexto — não leia em voz alta]: O tempo desta chamada está chegando perto do fim. Quando fizer sentido na conversa, encaminhe com calma e acolhimento um fechamento natural para que a própria pessoa encerre a ligação no seu tempo.',
+                },
+              ],
+            },
+          ],
+          turnComplete: false,
+        });
+      } catch {
+        console.error(JSON.stringify({ event: 'live_wrapup_inject_error', reason }));
+      }
+    };
+    const externalVoice = voiceConfig
+      ? new ElevenVoiceTurn(voiceConfig, reserveVoice, send, fetch, {
+          onBudgetWarning: () => injectWrapUpHint('voice_budget'),
+          onBudgetBlocked: (scope) =>
+            console.warn(JSON.stringify({ event: 'live_voice_budget_blocked', scope })),
+          onSynthesizeError: (reason) =>
+            console.error(
+              JSON.stringify({ event: 'live_voice_tts_error', reason: sanitizeLogText(reason) })
+            ),
+        })
+      : null;
     let setupStarted = false;
     let setupPending = false;
     let setupFailed = false;
@@ -120,6 +155,9 @@ export function installLiveServer(
       safetyOnly: Boolean(options.safetyOnly),
     });
     let inputTranscriptBuffer = '';
+    let turnInputChars = 0;
+    let turnOutputChars = 0;
+    let turnNativeAudioChunks = 0;
     const dispatchedTriggersInTurn = new Set<string>();
     let latentEvalInFlight = false;
     let latentEvalPending = false;
@@ -223,10 +261,28 @@ export function installLiveServer(
       clientWs.terminate();
     }, limits.setupTimeoutMs);
 
-    const durationTimer = setTimeout(
-      () => clientWs.terminate(),
-      limits.liveDurationMs
-    );
+    const warningLeadMs =
+      options.warningLeadMs ??
+      (limits.liveDurationMs > 30_000
+        ? Math.min(90_000, Math.floor(limits.liveDurationMs * 0.2))
+        : 0);
+    const durationWarningTimer =
+      warningLeadMs > 0 && limits.liveDurationMs > warningLeadMs
+        ? setTimeout(
+            () => injectWrapUpHint('duration'),
+            limits.liveDurationMs - warningLeadMs
+          )
+        : null;
+
+    const durationTimer = setTimeout(() => {
+      console.info(
+        JSON.stringify({
+          event: 'live_duration_close',
+          durationMs: limits.liveDurationMs,
+        })
+      );
+      clientWs.terminate();
+    }, limits.liveDurationMs);
 
     clientWs.on('message', async (raw) => {
       try {
@@ -289,6 +345,7 @@ export function installLiveServer(
                   const inputChunk =
                     message.serverContent?.inputTranscription?.text;
                   if (typeof inputChunk === 'string' && inputChunk.length > 0) {
+                    turnInputChars += inputChunk.length;
                     inputTranscriptBuffer = (
                       inputTranscriptBuffer + inputChunk
                     ).slice(-MAX_INPUT_TRANSCRIPT_CHARS);
@@ -297,12 +354,41 @@ export function installLiveServer(
                     }
                   }
 
+                  const outputChunk =
+                    message.serverContent?.outputTranscription?.text;
+                  if (typeof outputChunk === 'string' && outputChunk.length > 0) {
+                    turnOutputChars += outputChunk.length;
+                  }
+
+                  const parts = message.serverContent?.modelTurn?.parts ?? [];
+                  const audioChunks: string[] = [];
+                  for (const part of parts) {
+                    const data = part?.inlineData?.data;
+                    if (typeof data === 'string' && data.length > 0) {
+                      audioChunks.push(data);
+                    }
+                  }
+                  turnNativeAudioChunks += audioChunks.length;
+
                   const interrupted = message.serverContent?.interrupted;
                   const turnComplete = message.serverContent?.turnComplete;
                   const generationComplete =
                     message.serverContent?.generationComplete;
                   if (turnComplete || generationComplete) {
+                    console.info(
+                      JSON.stringify({
+                        event: 'live_turn_summary',
+                        inputChars: turnInputChars,
+                        outputChars: turnOutputChars,
+                        nativeAudioChunks: turnNativeAudioChunks,
+                        turnComplete: Boolean(turnComplete),
+                        generationComplete: Boolean(generationComplete),
+                      })
+                    );
                     inputTranscriptBuffer = '';
+                    turnInputChars = 0;
+                    turnOutputChars = 0;
+                    turnNativeAudioChunks = 0;
                     dispatchedTriggersInTurn.clear();
                   }
 
@@ -319,15 +405,6 @@ export function installLiveServer(
                       externalVoice.append(content.outputTranscription.text);
                     if (content?.turnComplete) void externalVoice.finish();
                     return; // Never forward Gemini audio while the external voice is selected.
-                  }
-
-                  const parts = message.serverContent?.modelTurn?.parts ?? [];
-                  const audioChunks: string[] = [];
-                  for (const part of parts) {
-                    const data = part?.inlineData?.data;
-                    if (typeof data === 'string' && data.length > 0) {
-                      audioChunks.push(data);
-                    }
                   }
 
                   if (audioChunks.length > 0) {
@@ -430,6 +507,14 @@ export function installLiveServer(
             closeSessionOnce(session);
             return;
           }
+          console.info(
+            JSON.stringify({
+              event: 'live_session_open',
+              model,
+              externalVoice: Boolean(externalVoice),
+              safetyOnly: Boolean(options.safetyOnly),
+            })
+          );
           send({ ready: true });
           return;
         }
@@ -465,6 +550,7 @@ export function installLiveServer(
       isClosed = true;
       externalVoice?.close();
       clearTimeout(setupTimer);
+      if (durationWarningTimer) clearTimeout(durationWarningTimer);
       clearTimeout(durationTimer);
       setupAbortReject = null;
       if (!setupPending) release();

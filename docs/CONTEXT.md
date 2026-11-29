@@ -25,11 +25,13 @@ configuração e evidência atuais.
 ## 2026-11-29 — investigação inicial
 
 ### Testemunho do criador
+
 - Voz e respiração atuais agradam; demora e respostas que parecem não concluir o raciocínio incomodam.
 - Preferência por experimentação mínima, privada, incremental e validada por conversa humana.
 - Busca por uma única autoridade geradora de resposta, sem instruções concorrentes. Segurança essencial permanece necessária.
 
 ### Evidências do código apresentado
+
 - `server.ts` entrega `AUTI_PUBLIC_INSTRUCTION` de `auti-policy.ts` a `installLiveServer`.
 - Revisão `2026-11-29-voice-presence-v4`: dezena de regras conversacionais, segurança e autorização explícita para ajustes silenciosos. O texto pede respostas completas e proporcionais, sem impor brevidade universal. Não estabelece saudação literal obrigatória.
 - `live-server.ts`: Gemini gera AUDIO; com voz externa, áudio nativo é descartado e transcrição de saída segue ao TTS. Não foi localizado `maxOutputTokens` explícito no trecho de configuração.
@@ -42,18 +44,22 @@ configuração e evidência atuais.
 - Criador não encontrou eventos `live_latent_trigger` nos logs pesquisados. Filtro, período e cobertura não validados. Ausência de resultado não prova ausência de acionamento.
 
 ### Hipóteses abertas (não causas confirmadas)
+
 - H1: prompt e/ou adaptação lexical influenciam concisão.
 - H2: buffer, geração nativa descartada e fila serial ampliam tempo até áudio.
 - H3: interrupção, orçamento, concorrência ou reprodução podem cortar resposta.
 - H4: memória Redis/PostgreSQL não comprovada; fora do primeiro experimento.
 
 ### Evidência necessária
+
 Comparar, sem persistir conteúdo pessoal bruto: timestamps de fim de fala, primeiro fragmento de saída, primeira chamada TTS e primeiro áudio reproduzido; contagem de caracteres de saída/encaminhados; eventos generationComplete, turnComplete, interrupted, limites e erros. Distinguir resposta curta gerada de resposta longa truncada no transporte. Não adicionar instrumentação ao runtime sem autorização.
 
 ### Resultado humano A
+
 PENDENTE — não executado. Registrar espontaneamente o relato do criador, revisão/ambiente e mudanças efetivas; não fabricar respostas nem aprovações.
 
 ### Limites e proveniência
+
 Fontes: código e configuração colados pelo criador nesta conversa; registro primário e atualização de 29/11 do projeto. O prompt e a voz exatos da experiência inicial não estão localizados. Nenhuma alteração em produção, deploy, teste humano ou verificação direta do Railway realizada nesta entrega.
 
 ---
@@ -61,6 +67,7 @@ Fontes: código e configuração colados pelo criador nesta conversa; registro p
 ## 2026-11-29 — baseline congelada e auditoria local (pré-experimento A)
 
 ### Estado congelado do repositório
+
 - **Branch / SHA:** `main` em `96caab8994e71bcb61a382008b4a19fbf10d82c9` (alinhado com `origin/main` antes da incorporação de `docs/AUTI_CONVERSATIONAL_RUNTIME_SPEC.md` e `docs/CONTEXT.md`).
 - **Revisão da instrução pública (`auti-policy.ts`):** `2026-11-29-voice-presence-v4`.
 - **SHA-256 `auti-policy.ts`:** `a41b1be00ab57fc55b80b06c18f54a19fbf10d826aeefe8d7dd2e68c1650a1b244`.
@@ -72,12 +79,14 @@ Fontes: código e configuração colados pelo criador nesta conversa; registro p
   - Variáveis presentes no `.env` local (somente nomes verificados, valores não lidos): `AUTI_AI_CONCURRENCY`, `AUTI_AI_STARTS_PER_MINUTE`, `AUTI_ALLOWED_ORIGINS`, `AUTI_ELEVENLABS_MAX_PROCESS_CHARS`, `AUTI_ELEVENLABS_MAX_SESSION_CHARS`, `AUTI_ELEVENLABS_MAX_TURN_CHARS`, `AUTI_ELEVENLABS_PILOT_ACK`, `AUTI_LIVE_DURATION_MS`, `AUTI_LIVE_MESSAGES_PER_SECOND`, `AUTI_LIVE_SETUP_TIMEOUT_MS`, `AUTI_MAX_PAYLOAD_BYTES`, `AUTI_VOICE_PROVIDER`, `CUSTOM_URL`, `ELEVENLABS_API_KEY`, `ELEVENLABS_MODEL_ID`, `ELEVENLABS_VOICE_ID`, `GEMINI_API_KEY`, `NODE_ENV`, `RAILWAY_URL`.
 
 ### Evidências verificadas no código local
+
 - Confirmado `server.ts:24-31` passando `AUTI_PUBLIC_INSTRUCTION` para `installLiveServer`.
 - Confirmado `live-server.ts:120-179, 275-285` avaliando `LatentAdaptationEngine.evaluateUtterance(snapshot)` a cada fragmento de `inputTranscription` e injetando `[ajuste silencioso de contexto — não leia em voz alta]: ...` via `session.sendClientContent`.
 - Confirmado que `server/adaptation/engine.ts` separa estruturalmente segurança (`safety.assess`, linhas 56–82) de adaptação comportamental (`detectAdaptationTriggers`, linhas 84–150), permitindo isolamento limpo de adaptação com `{ safetyOnly: true }` sem alterar `server/safety/*`.
 - Confirmado que `live-server.ts` não possui `AUTI_EXPERIMENTAL_PROFILE` nem modo `safetyOnly` no estado atual (`96caab8`).
 
 ### Proposta preparada (não aplicada ao runtime; aguardando autorização)
+
 - **Perfil experimental privado A:** controlado por `AUTI_EXPERIMENTAL_PROFILE=A` + `AUTI_EXPERIMENTAL_PRIVATE_ACK=true` (fail-closed se `ACK !== 'true'`), usando a instrução mínima de `docs/AUTI_CONVERSATIONAL_RUNTIME_SPEC.md` acrescida apenas da política essencial de segurança e honestidade, com `LatentAdaptationEngine(..., { safetyOnly: true })` (zero injeções de adaptação; segurança `safety:immediate` e `safety:possible` preservada).
 - **Nenhuma alteração de runtime ou deploy realizada nesta entrega.**
 
@@ -86,6 +95,7 @@ Fontes: código e configuração colados pelo criador nesta conversa; registro p
 ## 2026-11-29 — execução local do Perfil Experimental A (`experiment/conversational-baseline-a`)
 
 ### Implementação aplicada (após autorização explícita)
+
 - **Branch dedicada:** `experiment/conversational-baseline-a` (baseline `main` preservada intacta em `96caab8994e71bcb61a382008b4a19fbf10d82c9`).
 - **Instrução mínima e resolução de perfil (`auti-policy.ts`):** adicionadas `AUTI_EXPERIMENTAL_PROFILE_A_INSTRUCTION` (`2026-11-29-exp-a`), `resolveRuntimeProfile()` (fail-closed) e `isExperimentalAuthorized()` (`timingSafeEqual`).
 - **Isolamento comportamental (`server/adaptation/engine.ts`):** adicionada opção `{ safetyOnly?: boolean }`; quando `true`, interrompe após `safety.assess` (preservando `safety:immediate` e `safety:possible`) e não avalia nem injeta gatilhos de adaptação.
@@ -96,3 +106,18 @@ Fontes: código e configuração colados pelo criador nesta conversa; registro p
 - **Validação executada:** `pnpm lint`, `pnpm build`, `git diff --check` e `pnpm test` (**52/52 aprovados**, com mocks/stubs, zero chamadas pagas).
 - **Teste humano (Perfil A):** PENDENTE — aguardando avaliação conversacional do criador em ambiente privado.
 - **Reversão imediata:** remover/desativar `AUTI_EXPERIMENTAL_PROFILE` (`baseline`) ou retornar para `main` (`96caab8994e71bcb61a382008b4a19fbf10d82c9`).
+
+---
+
+## 2026-11-29 — primeiro teste humano em `production` e ajuste de limites + encerramento gracioso
+
+### Observações do primeiro teste (`ecf99797` / `5fee1425`)
+- Logs HTTP do Railway mostraram 3 sessões em `/api/live`: `300218ms` (5 min exatos, encerrada por `AUTI_LIVE_DURATION_MS=300000`), `21015ms` e `75130ms`.
+- Relato do criador: na 1ª chamada houve despedida; ao chamar novamente, não obteve resposta, e a esfera **não** ficou vermelha (`auti-orb--error`), indicando ausência de erro emitido ao cliente.
+- Logs da aplicação não continham eventos de turno normal nem motivos de silêncio.
+
+### Correções aplicadas (após autorização)
+- **Encaminhamento gracioso (`live-server.ts`, `eleven-voice.ts`):** aviso silencioso único (`live_wrapup_hint`) ~90s antes do fim da duração da chamada (`durationWarningTimer`) e aos 85% do orçamento de sessão do TTS, para que a Auti. encaminhe o fechamento e a pessoa encerre no seu tempo.
+- **Telemetria mínima sem texto bruto (`live-server.ts`, `eleven-voice.ts`):** `live_session_open`, `live_turn_summary` (contagens `inputChars`, `outputChars`, `nativeAudioChunks`), `live_duration_close`, `live_voice_budget_blocked` e `live_voice_tts_error`.
+- **Limites em `production`:** `AUTI_LIVE_DURATION_MS=900000` (15 min) e `AUTI_ELEVENLABS_MAX_PROCESS_CHARS=50000`.
+- **Validação:** `pnpm lint`, `pnpm build`, `git diff --check` e `pnpm test` (**54/54 aprovados**).

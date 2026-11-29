@@ -30,6 +30,11 @@ export function createVoiceBudget(limit: number) {
 }
 type Emit = (message: { audio?: string; interrupted?: boolean; turnComplete?: boolean; error?: string }) => void;
 type Fetcher = typeof fetch;
+export interface ElevenVoiceHooks {
+  onBudgetWarning?: () => void;
+  onBudgetBlocked?: (scope: 'turn' | 'session' | 'process') => void;
+  onSynthesizeError?: (reason: string) => void;
+}
 export class ElevenVoiceTurn {
   private text = '';
   private overflow = false;
@@ -39,11 +44,12 @@ export class ElevenVoiceTurn {
   private failed = false;
   private providerFailed = false;
   private used = 0;
+  private warningSent = false;
   private previousText = '';
   private active: AbortController | null = null;
   private closed = false;
   constructor(private config: VoiceConfig, private reserve: (n: number) => boolean,
-    private emit: Emit, private request: Fetcher = fetch) {}
+    private emit: Emit, private request: Fetcher = fetch, private hooks: ElevenVoiceHooks = {}) {}
   append(fragment: string) {
     if (this.closed || this.overflow || this.failed) return;
     this.turnChars += fragment.length;
@@ -91,7 +97,10 @@ export class ElevenVoiceTurn {
     this.text = ''; this.overflow = false; this.turnChars = 0;
     await this.queue;
     if (this.closed || generation !== this.generation) return;
-    if (overflow && !this.failed) this.emit({ error: 'Limite de voz do piloto atingido.' });
+    if (overflow && !this.failed) {
+      this.hooks.onBudgetBlocked?.('turn');
+      this.emit({ error: 'Limite de voz do piloto atingido.' });
+    }
     const providerFailed = this.providerFailed;
     this.failed = false; this.providerFailed = false; this.previousText = '';
     if (providerFailed) {
@@ -101,11 +110,21 @@ export class ElevenVoiceTurn {
   }
   private async synthesize(text: string, generation: number) {
     if (this.closed || generation !== this.generation || this.failed) return;
-    if (this.used + text.length > this.config.maxSessionChars || !this.reserve(text.length)) {
+    if (this.used + text.length > this.config.maxSessionChars) {
       this.failed = true;
+      this.hooks.onBudgetBlocked?.('session');
+      this.emit({ error: 'Limite de voz do piloto atingido.' }); return;
+    }
+    if (!this.reserve(text.length)) {
+      this.failed = true;
+      this.hooks.onBudgetBlocked?.('process');
       this.emit({ error: 'Limite de voz do piloto atingido.' }); return;
     }
     this.used += text.length;
+    if (!this.warningSent && this.used >= this.config.maxSessionChars * 0.85) {
+      this.warningSent = true;
+      this.hooks.onBudgetWarning?.();
+    }
     const previousText = this.previousText;
     const controller = new AbortController();
     this.active = controller;
@@ -152,8 +171,12 @@ export class ElevenVoiceTurn {
         reader.releaseLock();
       }
 
-    } catch {
-      if (current()) { this.failed = true; this.providerFailed = true; }
+    } catch (err) {
+      if (current()) {
+        this.failed = true;
+        this.providerFailed = true;
+        this.hooks.onSynthesizeError?.(err instanceof Error ? err.message : 'tts_error');
+      }
     } finally {
       clearTimeout(timer);
       if (this.active === controller) this.active = null;

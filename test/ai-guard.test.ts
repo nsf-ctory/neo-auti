@@ -375,3 +375,41 @@ test('experimental safetyOnly live server requires accessToken and blocks adapta
   assert.equal(sentClientContent[0].turnComplete, true);
   authWs.close();
 });
+
+test('durationWarningTimer injects graceful wrap-up hint before durationTimer closes session', async t => {
+  const sentClientContent: any[] = [];
+  const config = limits({ liveDurationMs: 120 });
+  const server = createServer();
+  const wsServer = installLiveServer(
+    server,
+    config,
+    new AiBudget(config),
+    () => ({
+      live: {
+        connect: async () => ({
+          close() {},
+          sendClientContent(payload: any) {
+            sentClientContent.push(payload);
+          },
+        }),
+      },
+    }) as any,
+    'test',
+    'Charon',
+    null,
+    { warningLeadMs: 70 }
+  );
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const client of wsServer.clients) client.terminate();
+    await new Promise<void>(resolve => wsServer.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as { port: number }).port}/api/live`, { origin });
+  await once(ws, 'open');
+  setup(ws);
+  await once(ws, 'message');
+  await once(ws, 'close');
+  assert.equal(sentClientContent.length, 1);
+  assert.equal(sentClientContent[0].turnComplete, false);
+});
