@@ -71,3 +71,9 @@ test('the LCP image is discoverable and high priority in the initial document', 
   assert.match(app, /width=\{1065\}/);
   assert.match(app, /height=\{1065\}/);
 });
+
+test('public directory exposes Auti favicon and has no legacy neotiko icons', async () => {
+  await access('public/favicon.ico');
+  await assert.rejects(() => access('public/neotiko-avatar.ico'));
+  await assert.rejects(() => access('public/web-app-manifest-512x512.png'));
+});

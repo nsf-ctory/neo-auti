@@ -40,6 +40,17 @@ export function installHttpSecurity(app: Express) {
     })
   );
 
+  app.use((req, res, next) => {
+    if (
+      /(^|\/)\.[^/]+/.test(req.path) &&
+      !/^\/\.well-known(?:\/|$)/.test(req.path)
+    ) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
+
   app.use((_req, res, next) => {
     res.setHeader(
       'Permissions-Policy',

@@ -55,7 +55,8 @@ test('provider error is generic and does not switch voices mid-turn', async () =
   const fake: typeof fetch = async () => new Response('private provider detail', { status: 429 });
   const turn = new ElevenVoiceTurn(config, createVoiceBudget(300), e => events.push(e), fake);
   turn.append('Olá'); await turn.finish();
-  assert.deepEqual(events, [{ interrupted: true, error: 'Voz temporariamente indisponível.', turnComplete: true }]);
+  // Failure is announced immediately; turn completion is a separate, later event.
+  assert.deepEqual(events, [{ interrupted: true, error: 'Voz temporariamente indisponível.' }, { turnComplete: true }]);
 });
 
 test('complete sentences stream before turn completion and preserve order', async () => {

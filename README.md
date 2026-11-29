@@ -1,4 +1,4 @@
-# Auti.
+# Auti
 
 <p align="center">
   <img src="./public/ball_auti.png" alt="Esfera visual da Auti." width="176" />
@@ -6,21 +6,21 @@
 
 **Nem toda conversa precisa começar com uma pergunta.**
 
-Há dias em que explicar é demais.  
-Em que encontrar as palavras já é trabalho suficiente.  
+Há dias em que explicar é demais.
+Em que encontrar as palavras já é trabalho suficiente.
 Em que o silêncio também tem alguma coisa a dizer.
 
 A Auti. nasce desse intervalo.
 
-Não para corrigir pessoas.  
-Não para ensinar alguém a parecer diferente.  
+Não para corrigir pessoas.
+Não para ensinar alguém a parecer diferente.
 Mas para abrir espaço a uma conversa que não exige performance.
 
 **Seu ritmo não é um problema a resolver.**
 
 ---
 
-### Entre como estiver.
+> Entre como estiver.
 
 Uma experiência de conversa por voz, criada com atenção especial a adultos autistas. Sem cadastro. Sem roteiro obrigatório. Sem precisar provar nada.
 
@@ -40,4 +40,5 @@ Uma interface mínima. Um canal de áudio em tempo real. Uma arquitetura que pod
 
 ---
 
-*Auti. — uma iniciativa do NEØ Protocol.*
+> Auti.//
+por **neø**

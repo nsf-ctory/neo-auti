@@ -139,3 +139,167 @@ test('live concurrency, message burst, idle setup and kill switch block provider
   request.destroy(); blocked.terminate();
   assert.equal(calls, 0);
 });
+
+test('upstream rejection or close during setup sends error and closes cleanly without hanging', async t => {
+  const failingUrl = await fixture(
+    t,
+    limits({ setupTimeoutMs: 5000 }),
+    async () => {
+      throw new Error('MetadataLookupWarning: auth failed ?key=secret123');
+    }
+  );
+  const ws1 = new WebSocket(failingUrl, { origin });
+  await once(ws1, 'open');
+  setup(ws1);
+  const [msgRaw] = await once(ws1, 'message');
+  assert.deepEqual(JSON.parse(msgRaw.toString()), {
+    error: 'Falha temporária no atendimento.',
+  });
+  const [closeCode1] = await once(ws1, 'close');
+  assert.equal(closeCode1, 1011);
+
+  const closingUrl = await fixture(
+    t,
+    limits({ setupTimeoutMs: 5000 }),
+    async ({ callbacks }: any) => {
+      setTimeout(() => {
+        callbacks.onclose({ code: 1007, reason: 'Invalid resource field' });
+      }, 10);
+      return new Promise(() => {});
+    }
+  );
+  const ws2 = new WebSocket(closingUrl, { origin });
+  await once(ws2, 'open');
+  setup(ws2);
+  const [msgRaw2] = await once(ws2, 'message');
+  assert.deepEqual(JSON.parse(msgRaw2.toString()), {
+    error: 'Falha temporária no atendimento.',
+  });
+  const [closeCode2] = await once(ws2, 'close');
+  assert.equal(closeCode2, 1011);
+});
+
+test('multi-part serverContent extracts audio chunks past index 0', async t => {
+  let serverCallbacks: any;
+  const url = await fixture(t, limits(), async ({ callbacks }: any) => {
+    serverCallbacks = callbacks;
+    return { close() {} };
+  });
+  const ws = new WebSocket(url, { origin });
+  await once(ws, 'open');
+  setup(ws);
+  const [readyRaw] = await once(ws, 'message');
+  assert.deepEqual(JSON.parse(readyRaw.toString()), { ready: true });
+
+  serverCallbacks.onmessage({
+    serverContent: {
+      modelTurn: {
+        parts: [{ text: 'ignored' }, { inlineData: { data: 'abc123' } }],
+      },
+      turnComplete: true,
+    },
+  });
+
+  const [audioRaw] = await once(ws, 'message');
+  assert.deepEqual(JSON.parse(audioRaw.toString()), {
+    audio: 'abc123',
+    turnComplete: true,
+  });
+  ws.close();
+});
+
+test('latent engine stays silent on ordinary speech and injects deduplicated context once per turn on triggers', async t => {
+  let serverCallbacks: any;
+  let connectOptions: any;
+  const sentClientContent: any[] = [];
+  const url = await fixture(t, limits(), async (options: any) => {
+    connectOptions = options;
+    serverCallbacks = options.callbacks;
+    return {
+      close() {},
+      sendClientContent(payload: any) {
+        sentClientContent.push(payload);
+      },
+    };
+  });
+
+  const ws = new WebSocket(url, { origin });
+  await once(ws, 'open');
+  setup(ws);
+  await once(ws, 'message');
+
+  assert.deepEqual(connectOptions.config.inputAudioTranscription, {});
+
+  // Ordinary speech triggers zero injections.
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Oi, tudo bem?' } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 0);
+
+  serverCallbacks.onmessage({ serverContent: { turnComplete: true } });
+  await once(ws, 'message');
+
+  // Partial chunks forming an overload trigger inject only once in the turn.
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Estou muito sobre' } },
+  });
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'carregado hoje' } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 1);
+  assert.equal(sentClientContent[0].turnComplete, false);
+  assert.match(sentClientContent[0].turns[0].parts[0].text, /Sobrecarga relatada/);
+
+  // Turn boundary resets deduplication for the next turn.
+  serverCallbacks.onmessage({ serverContent: { turnComplete: true } });
+  await once(ws, 'message');
+
+  serverCallbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Você entendeu tudo errado' } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 2);
+  assert.match(sentClientContent[1].turns[0].parts[0].text, /Reparação direta/);
+
+  ws.close();
+});
+
+test('selected external voice never receives Gemini native audio and makes no network call', async t => {
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => { fetchCalls++; throw new Error('network disabled in tests'); }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  let callbacks: any, connectConfig: any;
+  const config = limits();
+  const server = createServer();
+  const voiceConfig = { key: 'test', voiceId: 'test', model: 'test', maxTurnChars: 2000, maxSessionChars: 100, maxProcessChars: 100 };
+  const wsServer = installLiveServer(server, config, new AiBudget(config), () => ({
+    live: { connect: async (options: any) => { callbacks = options.callbacks; connectConfig = options.config; return { close() {} }; } },
+  }) as any, 'test', 'Charon', voiceConfig);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const client of wsServer.clients) client.terminate();
+    await new Promise<void>(resolve => wsServer.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as { port: number }).port}/api/live`, { origin });
+  const received: any[] = [];
+  ws.on('message', raw => received.push(JSON.parse(raw.toString())));
+  await once(ws, 'open'); setup(ws);
+  while (!received.length) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(received.shift(), { ready: true });
+  assert.deepEqual(connectConfig.outputAudioTranscription, {});
+
+  callbacks.onmessage({ serverContent: { modelTurn: { parts: [{ inlineData: { data: 'GEMINI_NATIVE_AUDIO' } }] } } });
+  callbacks.onmessage({ serverContent: { outputTranscription: { text: 'Oi.' }, turnComplete: true } });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(JSON.stringify(received).includes('GEMINI_NATIVE_AUDIO'), false);
+  assert.equal(received.some(m => 'audio' in m && m.audio === 'GEMINI_NATIVE_AUDIO'), false);
+  // Short text is below the incremental threshold, so it is flushed on turn end and fails fast without a real request.
+  assert.equal(fetchCalls, 1); // stubbed: the external provider is reached only through the mocked fetch
+  assert.deepEqual(received, [{ interrupted: true, error: 'Voz temporariamente indisponível.' }, { turnComplete: true }]);
+  assert.equal(JSON.stringify(received).includes('network disabled'), false);
+  ws.close();
+});

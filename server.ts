@@ -1,4 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import express from 'express';
 import http from 'http';
@@ -7,28 +6,10 @@ import { createServer as createViteServer } from 'vite';
 import { aiLimits, AiBudget } from './ai-guard';
 import { AUTI_PUBLIC_INSTRUCTION } from './auti-policy';
 import { installHttpApiRoutes, installHttpSecurity } from './http-app';
+import { createInferenceClient } from './inference-client';
 import { installLiveServer } from './live-server';
 
 dotenv.config({ quiet: true });
-
-function getInferenceClient(): GoogleGenAI {
-  if (process.env.GEMINI_LIVE_PROVIDER === 'vertex') {
-    const project = process.env.GOOGLE_CLOUD_PROJECT;
-    if (!project) throw new Error('GOOGLE_CLOUD_PROJECT is required for Vertex Live');
-    return new GoogleGenAI({
-      vertexai: true,
-      project,
-      location: process.env.GOOGLE_CLOUD_LOCATION || 'us-central1',
-    });
-  }
-
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('GEMINI_API_KEY environment variable is missing');
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'neo-auti' } },
-  });
-}
 
 async function startServer() {
   const app = express();
@@ -44,7 +25,7 @@ async function startServer() {
     httpServer,
     limits,
     aiBudget,
-    getInferenceClient,
+    () => createInferenceClient(),
     AUTI_PUBLIC_INSTRUCTION,
     process.env.AUTI_LIVE_VOICE || 'Charon',
   );
