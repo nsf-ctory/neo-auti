@@ -37,6 +37,7 @@ export class ElevenVoiceTurn {
   private generation = 0;
   private queue: Promise<void> = Promise.resolve();
   private failed = false;
+  private providerFailed = false;
   private used = 0;
   private active: AbortController | null = null;
   private closed = false;
@@ -67,7 +68,7 @@ export class ElevenVoiceTurn {
   }
   interrupt() {
     if (this.closed) return;
-    this.generation++; this.queue = Promise.resolve(); this.turnChars = 0; this.failed = false;
+    this.generation++; this.queue = Promise.resolve(); this.turnChars = 0; this.failed = false; this.providerFailed = false;
     this.text = ''; this.overflow = false;
     this.active?.abort(); this.active = null;
     this.emit({ interrupted: true });
@@ -90,8 +91,9 @@ export class ElevenVoiceTurn {
     await this.queue;
     if (this.closed || generation !== this.generation) return;
     if (overflow && !this.failed) this.emit({ error: 'Limite de voz do piloto atingido.' });
-    this.failed = false;
-    this.emit({ turnComplete: true });
+    const providerFailed = this.providerFailed;
+    this.failed = false; this.providerFailed = false;
+    this.emit(providerFailed ? { interrupted: true, error: 'Voz temporariamente indisponível.', turnComplete: true } : { turnComplete: true });
   }
   private async synthesize(text: string, generation: number) {
     if (this.closed || generation !== this.generation || this.failed) return;
@@ -140,7 +142,7 @@ export class ElevenVoiceTurn {
       }
 
     } catch {
-      if (current()) { this.failed = true; this.emit({ interrupted: true, error: 'Voz temporariamente indisponível.' }); }
+      if (current()) { this.failed = true; this.providerFailed = true; }
     } finally {
       clearTimeout(timer);
       if (this.active === controller) this.active = null;
