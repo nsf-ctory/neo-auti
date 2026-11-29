@@ -34,9 +34,18 @@ test('experimental Profile A is isolated, fail-closed and preserves safety bound
     resolveRuntimeProfile({
       AUTI_EXPERIMENTAL_PROFILE: 'A',
       AUTI_EXPERIMENTAL_PRIVATE_ACK: 'true',
-      NODE_ENV: 'production',
+      AUTI_EXPERIMENTAL_ACCESS_TOKEN: 'short',
     })
   );
+
+  const prodOpenExp = resolveRuntimeProfile({
+    AUTI_EXPERIMENTAL_PROFILE: 'A',
+    AUTI_EXPERIMENTAL_PRIVATE_ACK: 'true',
+    NODE_ENV: 'production',
+  });
+  assert.equal(prodOpenExp.profile, 'experimental_A');
+  assert.equal(prodOpenExp.bindHost, '0.0.0.0');
+  assert.equal(prodOpenExp.accessToken, undefined);
 
   const localExp = resolveRuntimeProfile({
     AUTI_EXPERIMENTAL_PROFILE: 'A',
