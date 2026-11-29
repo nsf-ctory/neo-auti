@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'auti-shell-2026.11.28.1';
+const CACHE_VERSION = 'auti-shell-2026.11.29.1';
 const SHELL_ASSETS = [
   '/',
   '/ball_auti.webp',
