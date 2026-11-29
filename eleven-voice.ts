@@ -1,4 +1,5 @@
 // Opt-in TTS pilot: no transcript persistence, no retries, bounded usage.
+const MAX_PCM_BYTES = 24_000 * 2 * 120;
 export type VoiceConfig = { key: string; voiceId: string; model: string; maxTurnChars: number; maxSessionChars: number; maxProcessChars: number };
 function positive(raw: string | undefined, fallback: number, cap: number) {
   if (raw === undefined || raw === '') return fallback;
@@ -78,19 +79,25 @@ export class ElevenVoiceTurn {
     try {
       const url = 'https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(this.config.voiceId) + '/stream?output_format=pcm_24000';
       const response = await this.request(url, {
-        method: 'POST', signal: controller.signal,
+        method: 'POST', signal: controller.signal, redirect: 'error',
         headers: { 'xi-api-key': this.config.key, 'Content-Type': 'application/json', Accept: 'application/octet-stream' },
         body: JSON.stringify({ text, model_id: this.config.model, language_code: 'pt',
           voice_settings: { stability: 0.48, similarity_boost: 0.75, style: 0, use_speaker_boost: false } }),
       });
-      if (!response.ok || !response.body) throw new Error('TTS unavailable');
+      if (!response.ok || !response.body) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error('TTS unavailable');
+      }
       const reader = response.body.getReader();
       let carry = Buffer.alloc(0);
+      let received = 0;
       try {
         while (current() && !controller.signal.aborted) {
           const { done, value } = await reader.read();
           if (done) break;
           if (!current() || controller.signal.aborted) break;
+          received += value.byteLength;
+          if (received > MAX_PCM_BYTES) throw new Error('PCM limit exceeded');
           const bytes = Buffer.concat([carry, Buffer.from(value)]);
           const even = bytes.length - bytes.length % 2;
           carry = Buffer.from(bytes.subarray(even));
@@ -98,8 +105,11 @@ export class ElevenVoiceTurn {
           for (let i = 0; i < even && current() && !controller.signal.aborted; i += 9600)
             this.emit({ audio: bytes.subarray(i, Math.min(i + 9600, even)).toString('base64') });
         }
-        if (current() && (carry.length || controller.signal.aborted)) throw new Error('Incomplete PCM');
-      } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+        if (current() && (!received || carry.length || controller.signal.aborted)) throw new Error('Incomplete PCM');
+      } finally {
+        void reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
       if (current()) this.emit({ turnComplete: true });
     } catch {
       if (current()) this.emit({ interrupted: true, error: 'Voz temporariamente indisponível.', turnComplete: true });
