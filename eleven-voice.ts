@@ -145,7 +145,7 @@ export class ElevenVoiceTurn {
       });
       if (!response.ok || !response.body) {
         void response.body?.cancel().catch(() => {});
-        throw new Error('TTS unavailable');
+        throw new Error(`TTS unavailable (status=${response.status})`);
       }
       const reader = response.body.getReader();
       let carry = Buffer.alloc(0);
