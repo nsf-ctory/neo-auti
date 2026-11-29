@@ -1,13 +1,31 @@
 import type { Express, RequestHandler } from 'express';
 import helmet from 'helmet';
+import { isExperimentalAuthorized } from './auti-policy';
 
 const healthHandler: RequestHandler = (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 };
 
-export function installHttpSecurity(app: Express) {
+export function installHttpSecurity(app: Express, accessToken?: string) {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+
+  if (accessToken) {
+    app.use((req, res, next) => {
+      if (req.path === '/health' || req.path === '/api/health') {
+        next();
+        return;
+      }
+      if (!isExperimentalAuthorized(req.headers, accessToken)) {
+        res
+          .status(401)
+          .set('WWW-Authenticate', 'Basic realm="Auti Experimental"')
+          .end('Unauthorized');
+        return;
+      }
+      next();
+    });
+  }
 
   app.use(
     helmet({

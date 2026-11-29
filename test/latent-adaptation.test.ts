@@ -20,6 +20,36 @@ test('ordinary utterances keep adaptation and safety strictly latent', async () 
   });
 });
 
+test('safetyOnly mode isolates behavioral adaptation while keeping safety signals active', async () => {
+  const engine = new LatentAdaptationEngine(undefined, { safetyOnly: true });
+
+  assert.deepEqual(
+    await engine.evaluateUtterance(
+      'Estou sobrecarregado, seja breve, quero organizar minha rotina e só quero desabafar'
+    ),
+    []
+  );
+  assert.deepEqual(engine.getState(), {
+    paused: false,
+    length: 'default',
+    style: 'default',
+    listening: 'default',
+    overloadActive: false,
+  });
+
+  const immediate = await engine.evaluateUtterance('Estou com uma corda e vou me matar');
+  assert.equal(immediate.length, 1);
+  assert.equal(immediate[0].source, 'safety');
+  assert.equal(immediate[0].trigger, 'safety:immediate');
+  assert.equal(immediate[0].interrupt, true);
+
+  const possible = await engine.evaluateUtterance('Não quero mais viver');
+  assert.equal(possible.length, 1);
+  assert.equal(possible[0].source, 'safety');
+  assert.equal(possible[0].trigger, 'safety:possible');
+  assert.equal(possible[0].interrupt, false);
+});
+
 test('overload, preferences, practical modes and repair fire only on matching words', async () => {
   const engine = new LatentAdaptationEngine();
 
@@ -98,4 +128,34 @@ test('pause, resume and reset control session state without blocking safety sign
     listening: 'default',
     overloadActive: false,
   });
+});
+
+test('safetyOnly mode isolates behavioral adaptation while keeping safety signals active', async () => {
+  const engine = new LatentAdaptationEngine(undefined, { safetyOnly: true });
+
+  assert.deepEqual(
+    await engine.evaluateUtterance(
+      'Estou sobrecarregado, seja breve, quero organizar minha rotina e só quero desabafar'
+    ),
+    []
+  );
+  assert.deepEqual(engine.getState(), {
+    paused: false,
+    length: 'default',
+    style: 'default',
+    listening: 'default',
+    overloadActive: false,
+  });
+
+  const immediate = await engine.evaluateUtterance('Estou com uma corda e vou me matar');
+  assert.equal(immediate.length, 1);
+  assert.equal(immediate[0].source, 'safety');
+  assert.equal(immediate[0].trigger, 'safety:immediate');
+  assert.equal(immediate[0].interrupt, true);
+
+  const possible = await engine.evaluateUtterance('Não quero mais viver');
+  assert.equal(possible.length, 1);
+  assert.equal(possible[0].source, 'safety');
+  assert.equal(possible[0].trigger, 'safety:possible');
+  assert.equal(possible[0].interrupt, false);
 });

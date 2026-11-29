@@ -4,7 +4,7 @@ import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { aiLimits, AiBudget } from './ai-guard';
-import { AUTI_PUBLIC_INSTRUCTION } from './auti-policy';
+import { resolveRuntimeProfile } from './auti-policy';
 import { installHttpApiRoutes, installHttpSecurity } from './http-app';
 import { createInferenceClient } from './inference-client';
 import { installLiveServer } from './live-server';
@@ -16,8 +16,9 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   const limits = aiLimits();
   const aiBudget = new AiBudget(limits);
+  const runtimeProfile = resolveRuntimeProfile();
 
-  installHttpSecurity(app);
+  installHttpSecurity(app, runtimeProfile.accessToken);
   installHttpApiRoutes(app);
 
   const httpServer = http.createServer(app);
@@ -26,8 +27,13 @@ async function startServer() {
     limits,
     aiBudget,
     () => createInferenceClient(),
-    AUTI_PUBLIC_INSTRUCTION,
+    runtimeProfile.instruction,
     process.env.AUTI_LIVE_VOICE || 'Charon',
+    undefined,
+    {
+      safetyOnly: runtimeProfile.safetyOnly,
+      accessToken: runtimeProfile.accessToken,
+    },
   );
 
   if (process.env.NODE_ENV !== 'production') {
@@ -80,8 +86,17 @@ async function startServer() {
     app.get('*', (_req, res) => res.sendFile(path.join(distPath, 'index.html')));
   }
 
-  httpServer.listen(port, '0.0.0.0', () => {
-    console.log(JSON.stringify({ event: 'auti_server_started', port }));
+  httpServer.listen(port, runtimeProfile.bindHost, () => {
+    console.log(
+      JSON.stringify({
+        event: 'auti_server_started',
+        port,
+        bindHost: runtimeProfile.bindHost,
+        profile: runtimeProfile.profile,
+        revision: runtimeProfile.revision,
+        safetyOnly: runtimeProfile.safetyOnly,
+      })
+    );
   });
 }
 

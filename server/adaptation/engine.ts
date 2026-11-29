@@ -40,7 +40,10 @@ export class LatentAdaptationEngine {
     overloadActive: false,
   };
 
-  constructor(safety: SafetyOrchestrator = new SafetyOrchestrator()) {
+  constructor(
+    safety: SafetyOrchestrator = new SafetyOrchestrator(),
+    private readonly options: { safetyOnly?: boolean } = {}
+  ) {
     this.safety = safety;
   }
 
@@ -80,6 +83,8 @@ export class LatentAdaptationEngine {
         interrupt: false,
       });
     }
+
+    if (this.options.safetyOnly) return directives;
 
     const triggers = detectAdaptationTriggers(trimmed);
     this.state.overloadActive = triggers.includes('overload');

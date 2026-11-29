@@ -5,9 +5,10 @@ import {
   type LiveServerMessage,
   type Session,
 } from '@google/genai';
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AiBudget, aiLimits, isOriginAllowed } from './ai-guard';
+import { isExperimentalAuthorized } from './auti-policy';
 import { LatentAdaptationEngine } from './server/adaptation/engine';
 
 const CLIENT_ERROR_MESSAGE = 'Falha temporária no atendimento.';
@@ -66,7 +67,8 @@ export function installLiveServer(
   getGeminiClient: () => GoogleGenAI,
   publicInstruction: string,
   liveVoice = 'Charon',
-  voiceConfig = readVoiceConfig()
+  voiceConfig = readVoiceConfig(),
+  options: { safetyOnly?: boolean; accessToken?: string } = {}
 ) {
   const allowedVoices = new Set([
     'Kore',
@@ -82,8 +84,10 @@ export function installLiveServer(
     server: httpServer,
     path: '/api/live',
     maxPayload: limits.maxPayload,
-    verifyClient: (info: { origin: string }) =>
-      limits.enabled && isOriginAllowed(info.origin, limits.origins),
+    verifyClient: (info: { origin: string; req: IncomingMessage }) =>
+      limits.enabled &&
+      isOriginAllowed(info.origin, limits.origins) &&
+      isExperimentalAuthorized(info.req.headers, options.accessToken),
   });
 
   wss.on('connection', (clientWs: WebSocket) => {
@@ -112,7 +116,9 @@ export function installLiveServer(
     let setupAbortReject: ((err: Error) => void) | null = null;
     let messageWindow = Date.now();
     let messages = 0;
-    const latentEngine = new LatentAdaptationEngine();
+    const latentEngine = new LatentAdaptationEngine(undefined, {
+      safetyOnly: Boolean(options.safetyOnly),
+    });
     let inputTranscriptBuffer = '';
     const dispatchedTriggersInTurn = new Set<string>();
     let latentEvalInFlight = false;

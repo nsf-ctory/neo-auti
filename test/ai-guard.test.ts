@@ -307,3 +307,71 @@ test('selected external voice never receives Gemini native audio and makes no ne
   assert.equal(JSON.stringify(received).includes('network disabled'), false);
   ws.close();
 });
+
+test('experimental safetyOnly live server requires accessToken and blocks adaptation injections', async t => {
+  const token = 't'.repeat(24);
+  let callbacks: any;
+  const sentClientContent: any[] = [];
+  const config = limits();
+  const server = createServer();
+  const wsServer = installLiveServer(
+    server,
+    config,
+    new AiBudget(config),
+    () => ({
+      live: {
+        connect: async (options: any) => {
+          callbacks = options.callbacks;
+          return {
+            close() {},
+            sendClientContent(payload: any) {
+              sentClientContent.push(payload);
+            },
+          };
+        },
+      },
+    }) as any,
+    'exp-instruction',
+    'Charon',
+    null,
+    { safetyOnly: true, accessToken: token }
+  );
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    for (const client of wsServer.clients) client.terminate();
+    await new Promise<void>(resolve => wsServer.close(() => resolve()));
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const port = (server.address() as { port: number }).port;
+  const url = `ws://127.0.0.1:${port}/api/live`;
+
+  const unauthWs = new WebSocket(url, { origin });
+  unauthWs.on('error', () => {});
+  const [unauthRes] = await once(unauthWs, 'unexpected-response');
+  unauthRes.destroy();
+  unauthWs.terminate();
+
+  const authWs = new WebSocket(url, {
+    origin,
+    headers: { authorization: `Bearer ${token}` },
+  });
+  await once(authWs, 'open');
+  setup(authWs);
+  await once(authWs, 'message');
+
+  // Behavioral adaptation triggers must not inject anything in Profile A.
+  callbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Seja breve e organize minha rotina' } },
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 0);
+
+  // Essential safety protection must still fire.
+  callbacks.onmessage({
+    serverContent: { inputTranscription: { text: 'Estou com uma corda e vou me matar' } },
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(sentClientContent.length, 1);
+  assert.equal(sentClientContent[0].turnComplete, true);
+  authWs.close();
+});

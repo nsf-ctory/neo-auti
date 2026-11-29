@@ -67,3 +67,29 @@ test('dotfile paths return 404 instead of SPA fallback while /.well-known remain
   const wellKnown = await fetch(`${baseUrl}/.well-known/assetlinks.json`);
   assert.equal(wellKnown.status, 200);
 });
+
+test('experimental access token gates HTTP SPA and API routes while keeping health check', async (t) => {
+  const token = 'x'.repeat(24);
+  const app = express();
+  installHttpSecurity(app, token);
+  installHttpApiRoutes(app);
+  app.get('*', (_req, res) => res.type('html').send('<main>spa</main>'));
+
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const address = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const health = await fetch(`${baseUrl}/health`);
+  assert.equal(health.status, 200);
+
+  const unauth = await fetch(`${baseUrl}/`);
+  assert.equal(unauth.status, 401);
+  assert.match(unauth.headers.get('www-authenticate') || '', /Basic/);
+
+  const auth = await fetch(`${baseUrl}/`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(auth.status, 200);
+});
