@@ -16,8 +16,8 @@ export function readVoiceConfig(env: NodeJS.ProcessEnv = process.env): VoiceConf
   const voiceId = env.ELEVENLABS_VOICE_ID?.trim() || 'n2a9VtkZLl8j1FSXHsL7';
   if (!key || !/^[a-zA-Z0-9_-]{1,80}$/.test(voiceId)) throw new Error('Invalid ElevenLabs pilot credentials');
   return { key, voiceId, model: env.ELEVENLABS_MODEL_ID || 'eleven_flash_v2_5',
-    maxTurnChars: positive(env.AUTI_ELEVENLABS_MAX_TURN_CHARS, 600, 2000),
-    maxSessionChars: positive(env.AUTI_ELEVENLABS_MAX_SESSION_CHARS, 1800, 10000),
+    maxTurnChars: positive(env.AUTI_ELEVENLABS_MAX_TURN_CHARS, 2000, 2000),
+    maxSessionChars: positive(env.AUTI_ELEVENLABS_MAX_SESSION_CHARS, 10000, 10000),
     maxProcessChars: positive(env.AUTI_ELEVENLABS_MAX_PROCESS_CHARS, 10000, 100000) };
 }
 export function createVoiceBudget(limit: number) {
@@ -33,20 +33,41 @@ type Fetcher = typeof fetch;
 export class ElevenVoiceTurn {
   private text = '';
   private overflow = false;
+  private turnChars = 0;
+  private generation = 0;
+  private queue: Promise<void> = Promise.resolve();
+  private failed = false;
   private used = 0;
   private active: AbortController | null = null;
   private closed = false;
   constructor(private config: VoiceConfig, private reserve: (n: number) => boolean,
     private emit: Emit, private request: Fetcher = fetch) {}
   append(fragment: string) {
-    if (this.closed || this.overflow) return;
-    if (this.text.length + fragment.length > this.config.maxTurnChars) {
+    if (this.closed || this.overflow || this.failed) return;
+    this.turnChars += fragment.length;
+    if (this.turnChars > this.config.maxTurnChars) {
       this.text = ''; this.overflow = true; return;
     }
     this.text += fragment;
+    // Wait for whitespace after punctuation to avoid splitting a partial token.
+    const boundary = /[.!?…](?:["”’)]*)\s+/g;
+    let match: RegExpExecArray | null;
+    let end = 0;
+    while ((match = boundary.exec(this.text))) end = match.index + match[0].length;
+    if (end && this.text.slice(0, end).trim().length >= 40) {
+      this.enqueue(this.text.slice(0, end).trim());
+      this.text = this.text.slice(end);
+    }
+  }
+  private enqueue(text: string) {
+    if (!text) return;
+    const generation = this.generation;
+    const run = () => this.synthesize(text, generation);
+    this.queue = this.queue.then(run);
   }
   interrupt() {
     if (this.closed) return;
+    this.generation++; this.queue = Promise.resolve(); this.turnChars = 0; this.failed = false;
     this.text = ''; this.overflow = false;
     this.active?.abort(); this.active = null;
     this.emit({ interrupted: true });
@@ -54,27 +75,34 @@ export class ElevenVoiceTurn {
   // A user transcript may also arrive while external audio is queued in the browser.
   userSpeech() {
     if (this.closed) return;
-    if (this.active) { this.active.abort(); this.active = null; }
-    this.emit({ interrupted: true });
+    this.interrupt();
   }
   close() {
-    this.closed = true; this.text = ''; this.overflow = false;
+    this.generation++; this.closed = true; this.text = ''; this.overflow = false;
     this.active?.abort(); this.active = null;
   }
   async finish() {
     if (this.closed) return;
-    const text = this.text.trim();
+    const generation = this.generation;
     const overflow = this.overflow;
-    this.text = ''; this.overflow = false;
-    if (!text && !overflow) { this.emit({ turnComplete: true }); return; }
-    if (overflow || this.used + text.length > this.config.maxSessionChars || !this.reserve(text.length)) {
-      this.emit({ error: 'Limite de voz do piloto atingido.', turnComplete: true }); return;
+    if (!overflow) this.enqueue(this.text.trim());
+    this.text = ''; this.overflow = false; this.turnChars = 0;
+    await this.queue;
+    if (this.closed || generation !== this.generation) return;
+    if (overflow && !this.failed) this.emit({ error: 'Limite de voz do piloto atingido.' });
+    this.failed = false;
+    this.emit({ turnComplete: true });
+  }
+  private async synthesize(text: string, generation: number) {
+    if (this.closed || generation !== this.generation || this.failed) return;
+    if (this.used + text.length > this.config.maxSessionChars || !this.reserve(text.length)) {
+      this.failed = true;
+      this.emit({ error: 'Limite de voz do piloto atingido.' }); return;
     }
     this.used += text.length;
-    if (this.active) { this.active.abort(); this.emit({ interrupted: true }); }
     const controller = new AbortController();
     this.active = controller;
-    const timer = setTimeout(() => controller.abort(), 20000);
+    const timer = setTimeout(() => controller.abort(), 45000);
     const current = () => !this.closed && this.active === controller;
     try {
       const url = 'https://api.elevenlabs.io/v1/text-to-speech/' + encodeURIComponent(this.config.voiceId) + '/stream?output_format=pcm_24000';
@@ -110,9 +138,9 @@ export class ElevenVoiceTurn {
         void reader.cancel().catch(() => {});
         reader.releaseLock();
       }
-      if (current()) this.emit({ turnComplete: true });
+
     } catch {
-      if (current()) this.emit({ interrupted: true, error: 'Voz temporariamente indisponível.', turnComplete: true });
+      if (current()) { this.failed = true; this.emit({ interrupted: true, error: 'Voz temporariamente indisponível.' }); }
     } finally {
       clearTimeout(timer);
       if (this.active === controller) this.active = null;
