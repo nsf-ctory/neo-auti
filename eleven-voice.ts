@@ -93,7 +93,10 @@ export class ElevenVoiceTurn {
     if (overflow && !this.failed) this.emit({ error: 'Limite de voz do piloto atingido.' });
     const providerFailed = this.providerFailed;
     this.failed = false; this.providerFailed = false;
-    this.emit(providerFailed ? { interrupted: true, error: 'Voz temporariamente indisponível.', turnComplete: true } : { turnComplete: true });
+    if (providerFailed) {
+      this.emit({ interrupted: true, error: 'Voz temporariamente indisponível.' });
+    }
+    this.emit({ turnComplete: true });
   }
   private async synthesize(text: string, generation: number) {
     if (this.closed || generation !== this.generation || this.failed) return;
