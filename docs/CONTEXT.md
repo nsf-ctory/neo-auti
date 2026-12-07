@@ -112,11 +112,13 @@ Fontes: código e configuração colados pelo criador nesta conversa; registro p
 ## 2026-11-29 — primeiro teste humano em `production` e ajuste de limites + encerramento gracioso
 
 ### Observações do primeiro teste (`ecf99797` / `5fee1425`)
+
 - Logs HTTP do Railway mostraram 3 sessões em `/api/live`: `300218ms` (5 min exatos, encerrada por `AUTI_LIVE_DURATION_MS=300000`), `21015ms` e `75130ms`.
 - Relato do criador: na 1ª chamada houve despedida; ao chamar novamente, não obteve resposta, e a esfera **não** ficou vermelha (`auti-orb--error`), indicando ausência de erro emitido ao cliente.
 - Logs da aplicação não continham eventos de turno normal nem motivos de silêncio.
 
 ### Correções aplicadas (após autorização)
+
 - **Encaminhamento gracioso (`live-server.ts`, `eleven-voice.ts`):** aviso silencioso único (`live_wrapup_hint`) ~90s antes do fim da duração da chamada (`durationWarningTimer`) e aos 85% do orçamento de sessão do TTS, para que a Auti. encaminhe o fechamento e a pessoa encerre no seu tempo.
 - **Telemetria mínima sem texto bruto (`live-server.ts`, `eleven-voice.ts`):** `live_session_open`, `live_turn_summary` (contagens `inputChars`, `outputChars`, `nativeAudioChunks`), `live_duration_close`, `live_voice_budget_blocked` e `live_voice_tts_error`.
 - **Limites em `production`:** `AUTI_LIVE_DURATION_MS=900000` (15 min) e `AUTI_ELEVENLABS_MAX_PROCESS_CHARS=50000`.

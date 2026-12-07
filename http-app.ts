@@ -72,7 +72,7 @@ export function installHttpSecurity(app: Express, accessToken?: string) {
   app.use((_req, res, next) => {
     res.setHeader(
       'Permissions-Policy',
-      'camera=(), microphone=(self), geolocation=(), payment=(), usb=()'
+      'camera=(), microphone=(self), geolocation=(),payment=(), usb=(), best-friends=(), interest-cohort=()'
     );
     next();
   });

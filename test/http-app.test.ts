@@ -51,7 +51,7 @@ test('security headers permit voice transport without exposing server details', 
   assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(
     response.headers.get('permissions-policy'),
-    'camera=(), microphone=(self), geolocation=(), payment=(), usb=()'
+    'camera=(), microphone=(self), geolocation=(),payment=(), usb=(), best-friends=(), interest-cohort=()'
   );
   assert.equal(response.headers.get('x-powered-by'), null);
 });
